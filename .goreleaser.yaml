@@ -1,0 +1,143 @@
+# GoReleaser builds and publishes the signed cross-platform `lore` binaries AND the
+# signed multi-arch (linux/amd64 + linux/arm64) container image on each v* tag.
+# The same goreleaser-built `lore` binary ships in the archives and the image, so
+# there is no version-skew hazard between them.
+# Scope here: binaries + image. CHANGELOG.md is owned by release-please (changelog is
+# disabled below). build-image.yml only does PR/main validation, not release builds.
+# Docs: https://goreleaser.com
+version: 2
+
+project_name: fulcrum
+
+builds:
+  - id: lore
+    main: ./cmd/fulcrum
+    binary: lore
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    # Stamps the version into the binary (`-X main.version`, see cmd/fulcrum/main.go).
+    # This same binary is what the dockers_v2 step COPYs into the image, so the
+    # archive and the image always report an identical version.
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+
+archives:
+  - id: lore
+    ids:
+      - lore
+    name_template: >-
+      {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
+    formats:
+      - tar.gz
+    # Windows users typically expect a zip.
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+
+checksum:
+  name_template: 'checksums.txt'
+
+sboms:
+  - id: archive-sbom
+    artifacts: archive
+
+signs:
+  # Keyless (Sigstore) signing of the checksums file. The job runs with
+  # id-token: write, so cosign gets a short-lived Fulcio cert from the OIDC token
+  # and records the signature in Rekor — no long-lived keys. Verifying the
+  # checksums transitively covers every archive it lists.
+  #
+  # New Sigstore bundle format: current cosign defaults to a single
+  # `${artifact}.bundle` (sig + cert) and IGNORES the legacy
+  # --output-signature/--output-certificate flags, so those are gone. Consumers
+  # verify with `cosign verify-blob --bundle checksums.txt.bundle …`.
+  - cmd: cosign
+    args:
+      - "sign-blob"
+      - "--bundle=${artifact}.bundle"
+      - "${artifact}"
+      - "--yes"
+    artifacts: checksum
+    # cosign writes a single ${artifact}.bundle; tell GoReleaser to publish THAT as
+    # the signature artifact (its default is the now-nonexistent ${artifact}.sig).
+    signature: "${artifact}.bundle"
+    output: true
+
+# Multi-arch container image (dockers_v2, needs GoReleaser >= v2.12 — the release
+# workflow installs `~> v2`, so it always has it). A single `docker buildx build
+# --push` produces the multi-platform index directly — no per-arch tags, no
+# docker_manifests fuse step — from the prebuilt `lore` binaries (no in-image
+# compile — Dockerfile.goreleaser is COPY-only; dockers_v2 lays the binaries out
+# under $TARGETPLATFORM/ in the build context). Because the release build pushes
+# instead of loading into the local docker image store, buildx can attach
+# image-level attestations (the classic `dockers` + --load flow could not:
+# "docker exporter does not currently support exporting manifest lists" — the
+# v0.1.0-era failure). ghcr/OCI refs MUST be lowercase, so the owner is written
+# `shree1071` (the GitHub repo is github.com/shree1071).
+dockers_v2:
+  - id: lore
+    ids:
+      - lore
+    dockerfile: Dockerfile.goreleaser
+    images:
+      - "ghcr.io/shree1071/fulcrum"
+    tags:
+      - "{{ .Version }}"
+      - "{{ .Major }}.{{ .Minor }}"
+      - "latest"
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    # SBOM attestation (BuildKit-generated, --attest=type=sbom) attached to the
+    # pushed index. This is dockers_v2's default; kept explicit so it can't silently
+    # regress. GoReleaser only passes it on pushed builds, never on snapshots.
+    sbom: true
+    flags:
+      # SLSA provenance attestation (mode=max records the full build parameters —
+      # safe here: the Dockerfile is COPY-only, no secrets in build args). Pushed
+      # builds only: snapshot builds --load per-platform images into the local
+      # docker image store, whose exporter cannot represent the attestation
+      # manifest list, so the template renders empty there and GoReleaser prunes
+      # empty flags.
+      - "{{ if not .IsSnapshot }}--provenance=mode=max{{ end }}"
+    labels:
+      "org.opencontainers.image.source": "https://github.com/shree1071/fulcrum"
+      "org.opencontainers.image.version": "{{ .Version }}"
+      "org.opencontainers.image.revision": "{{ .FullCommit }}"
+      "org.opencontainers.image.created": "{{ .Date }}"
+
+# Keyless (Sigstore) cosign signing of the pushed multi-arch image, pinned by digest
+# (${digest} is the index digest buildx reports; signing by digest instead of by tag
+# closes the tag-mutation race). Runs under the job's id-token: write, so cosign gets
+# a short-lived Fulcio cert from the OIDC token and records the signature in Rekor —
+# no long-lived keys. `artifacts: images` matches the dockers_v2 image refs (one per
+# tag; all three tags resolve to the same index digest); cosign's recursive
+# verification still covers the referenced per-arch images.
+docker_signs:
+  - artifacts: images
+    cmd: cosign
+    args:
+      - "sign"
+      - "--yes"
+      - "${artifact}@${digest}"
+    output: true
+
+# release-please owns CHANGELOG.md; don't let GoReleaser generate its own.
+changelog:
+  disable: true
+
+release:
+  github:
+    owner: shree1071
+    name: fulcrum
+  # release-please already created the GitHub release for this tag; only add the
+  # binaries/checksums/SBOMs/signatures and keep everything else it set.
+  mode: keep-existing

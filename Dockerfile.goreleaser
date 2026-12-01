@@ -1,0 +1,15 @@
+# COPY-only image for GoReleaser. The `lore` binary is cross-compiled by the
+# `builds.id: lore` step (linux/amd64 + linux/arm64, CGO_ENABLED=0) and placed by
+# GoReleaser's dockers_v2 step under `<os>/<arch>/` in the build context — one
+# multi-platform buildx build selects the right one via $TARGETPLATFORM — so there
+# is no build stage here, we only assemble the runtime layer. Mirrors the runtime
+# stage of ./Dockerfile (used by build-image.yml for PR/main validation).
+# gcr.io/distroless/static:nonroot
+FROM gcr.io/distroless/static:nonroot@sha256:d29e660cc75a5b6b1334e03c5c81ccf9bc0884a002c6000dbf0fb96034814478
+ARG TARGETPLATFORM
+LABEL org.opencontainers.image.source="https://github.com/shree1071/fulcrum"
+COPY $TARGETPLATFORM/lore /usr/local/bin/lore
+USER 65532:65532
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/lore"]
+CMD ["serve"]
