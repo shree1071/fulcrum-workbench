@@ -1,0 +1,673 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package app
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"net/http"
+	_ "net/http/pprof" //nolint:gosec // G108: pprof is opt-in (FULCRUM_PPROF) and bound to 127.0.0.1 only, never the Service
+	"os"
+	"os/signal"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
+
+	"github.com/shree1071/fulcrum/internal/action"
+	"github.com/shree1071/fulcrum/internal/catalog"
+	"github.com/shree1071/fulcrum/internal/coalesce"
+	"github.com/shree1071/fulcrum/internal/config"
+	"github.com/shree1071/fulcrum/internal/investigate"
+	"github.com/shree1071/fulcrum/internal/logging"
+	"github.com/shree1071/fulcrum/internal/notify"
+	_ "github.com/shree1071/fulcrum/internal/notify/templated" // self-registers the templated notifier
+	_ "github.com/shree1071/fulcrum/internal/notify/webhook"   // self-registers the generic outgoing-webhook notifier
+	"github.com/shree1071/fulcrum/internal/outcome"
+	"github.com/shree1071/fulcrum/internal/providers"
+	"github.com/shree1071/fulcrum/internal/ratelimit"
+	"github.com/shree1071/fulcrum/internal/server"
+	"github.com/shree1071/fulcrum/internal/source"
+	_ "github.com/shree1071/fulcrum/internal/source/alertmanager" // self-registers the alertmanager webhook source
+	_ "github.com/shree1071/fulcrum/internal/source/custom"       // self-registers the config-mapped generic webhook source
+	_ "github.com/shree1071/fulcrum/internal/source/gitops"       // self-registers the gitops-failure watcher source
+	_ "github.com/shree1071/fulcrum/internal/source/grafana"      // self-registers the Grafana Alerting webhook source
+	"github.com/shree1071/fulcrum/internal/source/pagerduty"
+	"github.com/shree1071/fulcrum/internal/telemetry"
+	"github.com/shree1071/fulcrum/internal/thread"
+	"github.com/shree1071/fulcrum/internal/trigger"
+)
+
+// RunServe runs the in-cluster agent: it loads config, builds the investigation
+// pipeline (kube/GitOps/model/catalog/actions), runs leader election, and serves
+// the webhook + readiness endpoints until SIGTERM, then drains gracefully. version
+// is injected at build time and stays in package main; it is passed through for the
+// build-info gauge.
+func RunServe(version string, args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	cfgPath := fs.String("config", "fulcrum.yaml", "path to config file")
+	addr := fs.String("addr", ":8080", "listen address")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	log := logging.FromConfig(os.Stdout, cfg.Logging.Format, cfg.Logging.Level)
+	SetMemoryLimitFromCgroup(log) // make the GC respect the container memory cap
+
+	// Opt-in pprof on loopback only (reachable via `kubectl port-forward`, never the
+	// Service) — so a memory/CPU issue can be profiled in-cluster without exposing it.
+	if os.Getenv("FULCRUM_PPROF") == "true" {
+		go func() {
+			log.Info("pprof listening", "addr", "127.0.0.1:6060")
+			// ReadHeaderTimeout guards against a slow-header (Slowloris) hold even
+			// on this loopback-only debug listener.
+			pprofSrv := &http.Server{Addr: "127.0.0.1:6060", ReadHeaderTimeout: 10 * time.Second}
+			if err := pprofSrv.ListenAndServe(); err != nil {
+				log.Warn("pprof server stopped", "err", err)
+			}
+		}()
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	// drainGracePeriod bounds how long shutdown waits for the in-flight investigation
+	// to finish before forcing it. Keep it under the pod's terminationGracePeriodSeconds
+	// (the chart sets 40s) so the process exits cleanly before SIGKILL.
+	const drainGracePeriod = 25 * time.Second
+	// workCtx drives the leader-only work (leader election, the investigation queue,
+	// failure watch, coalescer) and is intentionally SEPARATE from the SIGTERM signal
+	// (ctx): on shutdown the leader keeps workCtx alive, drains the in-flight
+	// investigation to completion (lease still held, so no other replica acts), then
+	// cancels workCtx — releasing the lease. Lost leadership still cancels its own
+	// LE-derived context and aborts promptly.
+	workCtx, stopWork := context.WithCancel(context.Background())
+	defer stopWork()
+
+	// Build kube clients once (best-effort): the dynamic client backs the
+	// GitOps-failure watch + what-changed tool; the clientset backs leader election.
+	var (
+		gitops    providers.GitOpsProvider
+		clientset *kubernetes.Clientset
+		executor  action.Executor // rung-2/3 action executor for the configured GitOps engine, when a cluster is reachable
+	)
+	if restCfg, err := RestConfig(); err != nil {
+		log.Warn("no kube client; GitOps features + leader election disabled", "err", err)
+	} else {
+		if dc, derr := dynamic.NewForConfig(restCfg); derr != nil {
+			log.Warn("dynamic client unavailable; GitOps features disabled", "err", derr)
+		} else {
+			gitops = BuildGitOps(cfg, dc, log)
+			executor = BuildExecutor(cfg, dc)
+		}
+		if cs, cerr := kubernetes.NewForConfig(restCfg); cerr != nil {
+			log.Warn("clientset unavailable; leader election disabled", "err", cerr)
+		} else {
+			clientset = cs
+		}
+	}
+
+	// Rung-2 (approve) and rung-3 (auto) execution — mutually exclusive by mode, both
+	// requiring a reachable cluster. Token + Slack secret gate the control endpoints.
+	approvalToken := os.Getenv(cfg.Actions.ApprovalTokenEnv)
+	if cfg.Actions.Enabled() && approvalToken == "" {
+		return fmt.Errorf("actions enabled (mode=%s) but %s is empty: refusing to start with unauthenticated control endpoints (fail closed)",
+			cfg.Actions.Mode, cfg.Actions.ApprovalTokenEnv)
+	}
+	aud, auditClose, aerr := BuildAuditor(cfg, log)
+	if aerr != nil {
+		return aerr
+	}
+	defer auditClose()
+	// Audit every cluster/git mutation at the single Execute seam (both rungs go through it).
+	var revertNotifier *notify.Multi
+	onRevertOpened := func(ctx context.Context, act providers.Action, prURL string, reused bool) {
+		if revertNotifier == nil || prURL == "" {
+			return
+		}
+		verb := "Opened Draft revert PR"
+		if reused {
+			verb = "Reused existing open Draft revert PR"
+		}
+		repo := ""
+		if act.Revert != nil {
+			repo = act.Revert.Repo
+		}
+		_ = revertNotifier.DeliverLine(ctx, fmt.Sprintf("🔀 %s for %s: %s", verb, repo, prURL))
+	}
+	revertExec := BuildRevertExecutor(cfg, aud, onRevertOpened, log)
+	executor = CombineExecutors(executor, revertExec)
+	execForActions := executor
+	if executor != nil {
+		execForActions = action.NewAuditedExecutor(executor, aud)
+	}
+	approvals := BuildApprovals(cfg, execForActions, aud, log)
+	auto := BuildAuto(cfg, execForActions, aud, log)
+	slackSigningSecret := os.Getenv(cfg.Notify.Slack.SigningSecretEnv)
+	webhookToken := os.Getenv(cfg.Server.WebhookTokenEnv)
+	if err := RequireWebhookAuth(cfg, webhookToken); err != nil {
+		return err
+	}
+	// The PagerDuty source authenticates its own webhook via X-PagerDuty-Signature
+	// (not the shared bearer token), so guard it separately on the same fail-closed
+	// policy: an enabled source with a configured model must carry a signing secret.
+	pdSecret, pdEnabled := pagerduty.Secret(cfg.Sources)
+	if err := RequirePagerDutyAuth(cfg, pdEnabled, pdSecret); err != nil {
+		return err
+	}
+	// RequireWebhookAuth above only fail-closes once a model is configured (it bills
+	// per request); an empty token otherwise is a DELIBERATE fail-open default for
+	// cluster-internal traffic, and config.Validate only hard-fails it under
+	// actions.mode=auto. That default must not be silent, so surface it loudly here —
+	// see WebhookAuthWarning for the full decision matrix.
+	_, alertmanagerEnabled := cfg.Sources["alertmanager"]
+	if msg := WebhookAuthWarning(alertmanagerEnabled, webhookToken, cfg.Actions.Mode); msg != "" {
+		log.Warn(msg)
+	}
+	// A cost ceiling with no usable rate card is not a stricter limit that rarely
+	// fires — it can never fire. Raised here, beside the other pure-config startup
+	// warnings and once per process: the condition does not change between incidents,
+	// so anywhere on the investigation path would repeat it per alert.
+	if msg := CostCeilingWithoutPricingWarning(cfg); msg != "" {
+		log.Warn(msg)
+	}
+	// An unrecognised gitops.engine resolves to flux without a word, so an Argo CD
+	// deployment that typed "argo" gets the whole Flux path — including GitOps tools
+	// scoped to kinds its cluster cannot own, which is fulcrum#503 reached by a typo.
+	if msg := UnknownGitopsEngineWarning(cfg.GitOps.Engine); msg != "" {
+		log.Warn(msg)
+	}
+
+	// Set up the single shared OTel metrics instance before building the investigator
+	// so recall + the investigation loop can record to it from the first request.
+	var metricsHandler http.Handler
+	if cfg.Telemetry.MetricsEnabled {
+		h, shutdown, err := telemetry.Setup(ctx)
+		if err != nil {
+			return fmt.Errorf("telemetry setup: %w", err)
+		}
+		defer func() { _ = shutdown(context.Background()) }()
+		metricsHandler = h
+	}
+	metrics := telemetry.NewMetrics() // bound to global provider (no-op when disabled)
+
+	// max_events is a three-state knob: unset (nil) ⇒ the generous default; explicit 0 ⇒
+	// compaction disabled; N ⇒ compact when the ledger exceeds N events.
+	maxEvents := outcome.DefaultMaxEvents
+	if cfg.Outcome.MaxEvents != nil {
+		maxEvents = *cfg.Outcome.MaxEvents
+	}
+	ledger, err := outcome.NewWithMaxEvents(cfg.Outcome.LedgerPath, maxEvents)
+	if err != nil {
+		return fmt.Errorf("outcome ledger: %w", err)
+	}
+	if cfg.Outcome.LedgerPath != "" {
+		log.Info("outcome ledger enabled", "path", cfg.Outcome.LedgerPath, "max_events", maxEvents)
+	}
+	// The silence cap lives on the ledger so there is ONE place the invariant
+	// holds: a Matrix `silence:` command is free text and must not be able to
+	// exceed what the Slack presets offer. Zero when silencing is off, which the
+	// ledger reads as uncapped — harmless, since nothing can then record one.
+	ledger.SetMaxSilenceWindow(cfg.Notify.Silence.MaxWindow.Std())
+	// Built ONCE and shared: a second Deps means a second catalog, hence a second
+	// git-sync goroutine racing the first on the same on-disk checkout.
+	deps := BuildDeps(ctx, cfg, gitops, metrics, ledger, log)
+	threadRegistry, err := BuildThreadRegistry(cfg)
+	if err != nil {
+		return fmt.Errorf("thread registry: %w", err)
+	}
+	// Matrix's detached mention handlers (one forge round-trip each), bounded
+	// and drained exactly like the Slack server's eventDispatcher — see
+	// matrixMentionConcurrency/matrixMentionTimeout. matrixBusyDispatch is the
+	// separate, smaller pool for "I'm too busy" replies when matrixDispatch is
+	// saturated — mirroring the Slack server's eventDispatcher/busyDispatcher
+	// split (internal/server/server.go) so telling a human about an overload
+	// never itself blocks the /sync goroutine.
+	matrixDispatch := thread.NewDispatcher(matrixMentionConcurrency, matrixMentionTimeout, log)
+	matrixBusyDispatch := thread.NewDispatcher(matrixBusyConcurrency, matrixMentionTimeout, log)
+	// With the agent factory on, the Slack root of each incident is also recorded in the
+	// factory ledger, so the broker's webhooks can be answered in that thread.
+	factoryLedger, factoryClient, err := BuildFactory(cfg, log)
+	if err != nil {
+		return fmt.Errorf("factory: %w", err)
+	}
+	var threadSink notify.ThreadSink = threadRegistry
+	if factoryLedger != nil {
+		threadSink = notify.Sinks{threadRegistry, factoryLedger}
+	}
+	// With factory.curation.defer on, the Curation files, holds and drafts in the curator's place.
+	// deps is nil without a model, so the catalog is read behind a check. nil unless defer is on.
+	var depsCatalog *catalog.Catalog
+	if deps != nil {
+		depsCatalog = deps.Catalog
+	}
+	factoryCuration := BuildFactoryCuration(cfg, factoryLedger, factoryClient, ledger, depsCatalog, aud, log)
+	inv, cat, notifier, err := BuildInvestigator(ctx, cfg, deps, approvals, auto, metrics, ledger, threadSink, log,
+		WithFactoryCuration(factoryCuration))
+	if err != nil {
+		return fmt.Errorf("build investigator: %w", err)
+	}
+	revertNotifier = notifier
+	addFactoryNotifier(notifier, cfg, factoryLedger, factoryClient, factoryCuration, log)
+	// The soak check: leader-only (started in startWork), and told of each merge by the receiver.
+	factoryVerifier := BuildFactoryVerifier(cfg, deps, factoryLedger, factoryClient, notifier, metrics, log)
+	// One responder, two transports: built ONCE and shared by both Slack's and
+	// Matrix's thread-capture wiring below, so the per-hour forge-write budget
+	// (buildThreadResponder) bounds forge writes system-wide rather than once
+	// per transport — every write it covers, a CommentOnPR exactly like an
+	// OpenPR, since gating only OpenPR was PR2's bug — and, with model.chat
+	// configured, so the chat layer's per-hour token Budget bounds spend
+	// system-wide for the same reason.
+	// forge may be nil (no forge.kb_repo / credentials); the responder is still
+	// built so it stays the single shared instance either way — each transport's
+	// own guard reports the missing-forge case.
+	//
+	// Built here, AFTER BuildInvestigator, because the chat layer reads the same
+	// single catalog the investigation path holds: pre-fetching knowledge-base
+	// hits in Go is what keeps a conversational reply one model call instead of
+	// an agent loop, and building a second catalog to get it would start a
+	// second git-sync goroutine on the same checkout.
+	forge := buildForge(cfg, log)
+	threadChat := buildThreadChat(cfg, cat, metrics, log)
+	threadResponder := buildThreadResponder(cfg, threadRegistry, forge, threadChat, notifier, metrics, log)
+	// Opt-in `silence: <duration>` thread command, wired on the same terms as
+	// the Slack silence button and Slack/Matrix feedback: the recorder is set
+	// whenever a click or a command could arrive, gated on the ledger actually
+	// persisting (Enabled() covers both "no ledger_path configured" and a
+	// typed-nil *outcome.Ledger). Matrix is the only transport that can carry
+	// an explicit duration in free text, but the responder is shared with
+	// Slack's thread capture too, so wiring it here reaches both.
+	if cfg.Notify.SilenceEnabled() && ledger.Enabled() {
+		threadResponder.Silence = ledger
+		threadResponder.SilenceMax = cfg.Notify.Silence.MaxWindow.Std()
+		// Whether the acknowledgement may promise the 👎 escape. Deployment-wide,
+		// because votes and silences share this one ledger — see
+		// config.Notify.FeedbackEnabled and thread.SilenceAck.
+		threadResponder.FeedbackEnabled = cfg.Notify.FeedbackEnabled()
+		log.Info("thread silence command enabled", "max_window", threadResponder.SilenceMax)
+	}
+	queue := investigate.NewQueue(inv, log)
+	var rlStarts *ratelimit.Window
+	if rl := cfg.Investigation.RateLimit; rl.MaxPerWindow != nil && *rl.MaxPerWindow > 0 {
+		w := rl.Window.Std()
+		rlStarts = ratelimit.New(*rl.MaxPerWindow, w)
+		log.Info("investigation rate limit configured",
+			"max_per_window", *rl.MaxPerWindow, "window", w, "max_requeues", rl.MaxRequeues)
+	}
+	// Always wire metrics into the Queue so InvestigationsStarted emits even when
+	// rate-limiting is unconfigured (max_per_window == 0).
+	queue.ConfigureRateLimit(rlStarts, cfg.Investigation.RateLimit.MaxRequeues, metrics)
+
+	// Coalescer: fold correlated incidents into one investigation per group key.
+	// out is the flush sink — converts a batch into a single Request and enqueues it.
+	var cz *coalesce.Coalescer
+	if cc := cfg.Investigation.Coalesce; cc.Enabled {
+		out := func(batch []investigate.Request) {
+			rep := batch[0]
+			if len(batch) > 1 {
+				rep.Message = coalesce.Summarize(batch)
+				// Preserve the OTHER alerts' distinct workloads so the seed surfaces the
+				// storm's full blast radius; batch[0].Message/Workload alone drops them.
+				rep.CoalescedWorkloads = coalesce.Constituents(batch)
+			}
+			// Record every constituent fingerprint so each alert's resolve webhook
+			// matches an open (a single incident stays one fingerprint).
+			var fps []string
+			for _, r := range batch {
+				if r.Fingerprint != "" {
+					fps = append(fps, r.Fingerprint)
+				}
+			}
+			rep.Fingerprints = fps
+			queue.Enqueue(rep)
+		}
+		cz = coalesce.New(coalesce.Config{
+			Debounce:          cc.Debounce.Std(),
+			MaxWait:           cc.MaxWait.Std(),
+			MaxBatch:          cc.MaxBatch,
+			Cooldown:          cc.Cooldown.Std(),
+			CorrelationLabels: cc.CorrelationLabels,
+		}, out)
+		cz.Metrics = metrics
+		cz.Log = log
+		// Same ledger view as the recurrence gate, so the two layers cannot diverge
+		// on what "contested" means (#288). Recurrence is a zero value for a
+		// disabled ledger, so the bypass is inert without outcome.ledger_path.
+		cz.Outcome = ledger
+		log.Info("investigation coalescer enabled",
+			"debounce", cc.Debounce.Std(), "max_wait", cc.MaxWait.Std(),
+			"max_batch", cc.MaxBatch, "cooldown", cc.Cooldown.Std())
+	}
+
+	reinv := BuildReinvestigator(cfg, deps, metrics, log)
+
+	// failureDedup is created ONCE (process scope), not per leadership term, so it
+	// survives leader flaps: the gitops informer's initial-LIST replay of every
+	// still-failing workload on each re-acquire is then suppressed instead of
+	// re-investigated (GO-P1A). Deduper is safe for concurrent use across terms.
+	failureDedup := trigger.NewDeduper(cfg.Triggers.Incidents.Dedup.Window.Std())
+
+	// Source registry: build the enabled sources (webhook + watcher) and the shared
+	// ingest pipeline. Webhook sources are mounted by the server and ingest through
+	// the pipeline (policy → dedup → enqueue); watcher sources are run by RunWatchers.
+	// Alerts enqueue via the coalescer when enabled, else straight to the queue.
+	var alertEnq investigate.Enqueuer = queue
+	if cz != nil {
+		alertEnq = cz
+	}
+	// resolve records a resolved alert into the outcome ledger (+ metrics), mirroring
+	// the legacy server.go resolved-alert handling.
+	resolve := func(fp string, at time.Time) {
+		if ep, ok, rerr := ledger.Resolve(fp, at); rerr != nil {
+			log.Warn("outcome ledger resolve failed", "fingerprint", fp, "err", rerr)
+		} else if ok && metrics != nil {
+			metrics.IncidentsResolved.Add(ctx, 1)
+			metrics.IncidentResolutionSeconds.Record(ctx, ep.Duration.Seconds())
+			if ep.Kind == "recall" {
+				metrics.RecallOutcome.Add(ctx, 1, metric.WithAttributes(attribute.String("result", "resolved")))
+			}
+		}
+	}
+	built, err := source.BuildEnabled(source.Deps{Cfg: cfg, GitOps: gitops, Log: log, Raw: cfg.Sources})
+	if err != nil {
+		return fmt.Errorf("build sources: %w", err)
+	}
+	// A ledger that accumulates no ground truth degrades instant recall's outcome gate
+	// and the retirement pass — in opposite directions depending on the fingerprint,
+	// and silently either way. Raised HERE rather than beside the ledger construction
+	// above because the honest wording depends on `built`: with no webhook source
+	// enabled, no resolve can arrive by construction and the warning drops its hedge.
+	// Once, at startup — the condition is pure config, so anywhere on the incident path
+	// would repeat the same paragraph per alert. See RecallDecayWarning for what this
+	// can and cannot establish about the three ground-truth paths.
+	// resolve_capable_source is the one fact here a machine wants that the prose cannot
+	// give it: which of the two variants fired, without substring-matching a paragraph.
+	// The feedback flags are not worth emitting — the warning only exists when both are
+	// off — and the ledger path is already on the startup line above.
+	resolveCapable := ResolveCapableSource(built)
+	if msg := RecallDecayWarning(cfg, resolveCapable); msg != "" {
+		log.Warn(msg, "resolve_capable_source", resolveCapable)
+	}
+	// What the loop will run WITHOUT — named once, here, for the same reason the
+	// warning above is raised once: the condition is pure config. serve announces at
+	// Info everything it turned on, so an install missing its evidence backends (the
+	// `minimal` profile wires neither metrics.url nor logs.url) looked identical in
+	// the logs to one that has them all. Info, not Warn: a deliberately-minimal
+	// install boots this way every time, and a warning that fires on purpose is
+	// tuned out. The same helper as `lore investigate`'s stderr note, so the two
+	// commands cannot disagree about what counts as off (#467).
+	if off := disabledTools(cfg); len(off) > 0 {
+		log.Info("running without", "tools", off)
+	}
+	// The queue (not alertEnq, which may be the coalescer) is wired as the
+	// pipeline's Canceller; the pipeline only calls it when
+	// triggers.incidents.cancel_queued_on_resolve is on.
+	pipe := source.NewPipeline(cfg, alertEnq, resolve, log).
+		WithMetrics(metrics).WithContext(workCtx).WithCanceller(queue)
+	if w := cfg.Triggers.Incidents.DebounceWindow(); w > 0 {
+		log.Info("incident debounce enabled",
+			"window", w,
+			"note", "non-critical firing alerts held; dropped if resolved within the window",
+			"critical", "never held — critical alerts are investigated immediately")
+	}
+	if cfg.Triggers.Incidents.CancelQueuedOnResolveEnabled() {
+		log.Info("cancel queued on resolve enabled",
+			"note", "queued (not yet started) investigations are dropped when the alert resolves first")
+	}
+
+	// startWork runs the leader-only loops (investigation queue + failure watch +
+	// re-investigate poller), scoped to a context cancelled when leadership is lost.
+	startWork := func(workCtx context.Context) {
+		// Re-sync the outcome ledger's cached aggregate from the shared file on every
+		// (re-)acquisition of leadership. In multi-replica HA the file may have grown
+		// while another replica led and this process was a follower; the cache is built
+		// incrementally and would otherwise be stale, corrupting recall-decay. A failed
+		// reload must NOT crash the leader — log and keep serving the prior cache.
+		if rerr := ledger.Reload(); rerr != nil {
+			log.Warn("outcome ledger reload on leadership failed; serving prior cache", "err", rerr)
+		}
+		// Same for the factory ledger: the receiver and the thread lines read it.
+		if factoryLedger != nil {
+			if rerr := factoryLedger.Reload(); rerr != nil {
+				log.Warn("factory ledger reload on leadership failed; serving prior state", "err", rerr)
+			}
+		}
+		// Draft, link, observe and record the held entries; the ledgers above are reloaded first.
+		if factoryCuration != nil {
+			go factoryCuration.Run(workCtx, time.Minute)
+		}
+		// Resume the soak checks the previous leader left in the file (the deadline is in the
+		// ledger, reloaded above).
+		if factoryVerifier != nil {
+			go factoryVerifier.Run(workCtx, time.Minute)
+		}
+		go queue.Run(workCtx)
+		// The gitops watcher source is built only when sources.gitops.enabled, so
+		// RunWatchers no-ops when no watcher source is present.
+		if gitops != nil {
+			deb := BuildFailureDebouncer(cfg, gitops, metrics, log)
+			for _, b := range built {
+				if b.Desc.Kind == source.Watcher {
+					log.Info("watching gitops failures",
+						"engine", GitopsEngine(cfg), "debounce", cfg.Triggers.GitOpsFailures.DebounceWindow())
+					break
+				}
+			}
+			source.RunWatchers(workCtx, built, queue, failureDedup, deb, log)
+		}
+		if reinv != nil {
+			log.Info("re-investigate poller enabled", "label", investigate.ReinvestigateLabel)
+			go reinv.Poll(workCtx, 2*time.Minute)
+		}
+		// Opt-in Matrix listener (reactions and/or thread capture) — leader-only
+		// like the pollers above, so an HA deployment records each 👍/👎 exactly
+		// once, into the leader's ledger, and answers each mention exactly once.
+		// The "enabled" announcements are split so each only fires for the
+		// option that is actually on: BuildMatrixFeedback itself logs
+		// "matrix thread capture enabled" (see buildMatrixThreadMention) when
+		// that half wires successfully, so it must not be repeated here.
+		if mfb := BuildMatrixFeedback(cfg, ledger, threadResponder, matrixDispatch, matrixBusyDispatch, notifier, metrics, log); mfb != nil {
+			if cfg.Notify.Matrix.FeedbackReactions {
+				log.Info("matrix feedback reactions enabled", "room", cfg.Notify.Matrix.RoomID)
+			}
+			go mfb.Run(workCtx)
+		}
+		// In-server grooming sweeps (leader-only, like the pollers above, so one
+		// replica grooms): the same passes as `lore curate`, on a timer, over the
+		// live ledger. Cancelled with workCtx on leadership loss.
+		if sw := BuildSweeper(cfg, ledger, aud, log); sw != nil {
+			mode := config.SweepApply
+			if cfg.Curate.Sweeps.DryRun() {
+				mode = config.SweepDryRun
+				log.Info("curate sweeps in dry-run: candidates are logged (and audited when actions.audit_log_path is set) " +
+					"but nothing is written to the forge — set curate.sweeps.mode: apply to act, mode: off to silence")
+			}
+			log.Info("curate sweeps enabled", "mode", mode, "interval", cfg.Curate.Sweeps.Interval.Std())
+			go sw.Run(workCtx)
+		}
+	}
+
+	var leader atomic.Bool
+	// tracker learns the current lease holder from OnNewLeader; combined with the
+	// routable identity (<podName>_<podIP>, #264) it gives a follower the
+	// leader's address so incoming work can be proxied there.
+	tracker := &LeaderTracker{}
+	useLE := cfg.LeaderElection.Enabled && clientset != nil
+	if useLE {
+		go RunLeaderElection(workCtx, cfg, clientset, &leader, tracker, log, startWork)
+	} else {
+		leader.Store(true) // no leader election: this replica is always active
+		startWork(workCtx)
+	}
+
+	// Build-info + leadership gauges (fulcrum_build_info / fulcrum_leader). No-op
+	// unless telemetry installed a real provider above.
+	if cfg.Telemetry.MetricsEnabled {
+		if err := telemetry.RegisterRuntimeGauges(version, leader.Load); err != nil {
+			log.Warn("runtime gauges registration failed", "err", err)
+		}
+	}
+
+	acts := server.Actions{
+		Approvals:    approvals,
+		Token:        approvalToken,
+		SlackSecret:  slackSigningSecret,
+		WebhookToken: webhookToken,
+		ApproverIDs:  cfg.Notify.Slack.ApproverIDs,
+		// metrics is always non-nil (bound to the global no-op provider when
+		// telemetry is disabled), so this is unconditional — same as cz.Metrics
+		// above — and the dropped-mentions counter is simply a no-op until a real
+		// provider is configured.
+		Metrics: metrics,
+	}
+	if auto != nil {
+		acts.Pauser = auto // avoid a typed-nil interface when auto is disabled
+	}
+	// Opt-in 👍/👎 feedback: wire the recorder ONLY when the option is on AND the
+	// ledger persists (Validate already requires ledger_path + signing secret with
+	// the option, and Enabled() guards the typed-nil/disabled-ledger cases) — so
+	// with the option off the endpoint behaves exactly as before.
+	if cfg.Notify.Slack.FeedbackButtons && ledger.Enabled() {
+		// The recorder is wired either way — a click that does arrive must land in the
+		// ledger — but the capability is only ANNOUNCED when a Slack message can
+		// actually carry the buttons. SlackFeedbackDeliverable warns instead when the
+		// delivery credential is empty at runtime and the notifier was skipped:
+		// "enabled" printed over a sink that delivers nothing is the lie this guard
+		// exists to stop.
+		acts.Feedback = ledger
+		if SlackFeedbackDeliverable(cfg, log) {
+			log.Info("slack feedback buttons enabled", "endpoint", "/slack/interactions")
+		}
+	}
+	// Opt-in 🔕 silencing, wired on the same terms as feedback: the recorder is
+	// wired whenever a click could arrive, but the capability is only ANNOUNCED
+	// when a Slack message can actually carry the control.
+	if cfg.Notify.Slack.SilenceButton && ledger.Enabled() {
+		acts.Silence = ledger
+		// Same deployment-wide fact the thread responder carries, for the same
+		// acknowledgement — see server.Actions.FeedbackEnabled.
+		acts.FeedbackEnabled = cfg.Notify.FeedbackEnabled()
+		if SlackFeedbackDeliverable(cfg, log) {
+			log.Info("slack silence button enabled", "endpoint", "/slack/interactions",
+				"windows", cfg.Notify.Silence.Std(), "max_window", cfg.Notify.Silence.MaxWindow.Std())
+		}
+	}
+	// Opt-in thread capture: wire the handler ONLY when the option is on, the
+	// registry persists, a forge can be reached, and a notifier can reply. A
+	// capture path that took someone's knowledge and said nothing back — or had
+	// nowhere to write it — would be worse than not having one. See
+	// BuildThreadMention for why deliverability is checked before the notifier.
+	if cfg.Notify.Slack.ThreadCapture && threadRegistry.Enabled() {
+		// Assigned through a nil-checked variable, never straight from the call:
+		// acts.Threads is an INTERFACE and BuildThreadMention returns a CONCRETE
+		// *thread.Mention that is nil on each of its three failure paths, so a raw
+		// assignment stores a typed-nil the server's `threads == nil` guard cannot
+		// see. Same shape, same reason, as acts.Pauser above.
+		if mention := BuildThreadMention(cfg, threadResponder, notifier, log); mention != nil {
+			acts.Threads = mention
+		}
+	}
+	// The agent factory's webhook receiver, assigned through a nil-checked variable for the
+	// same typed-nil reason as acts.Threads above.
+	if rc := BuildFactoryReceiver(cfg, factoryLedger, notifier, log); rc != nil {
+		if factoryVerifier != nil {
+			rc.OnMerged = factoryVerifier.OnMerged
+		}
+		acts.Factory = rc
+		log.Info("agent factory webhook enabled", "endpoint", "/factory/webhook")
+	}
+	// The read-only KB tools at /mcp, behind the same nil check (typed-nil) as above.
+	if h := BuildKBMCPHandler(cfg, cat, version, log); h != nil {
+		acts.MCP = h
+		log.Info("kb mcp enabled", "endpoint", "/mcp")
+	}
+	// The read-only KB HTML explorer at /kb, behind the same nil check (typed-nil) as above.
+	if h := BuildKBUIHandler(cfg, cat, ledger, log); h != nil {
+		acts.KBUI = h
+		log.Info("kb ui enabled", "endpoint", "/kb")
+	}
+	// /readyz is process + catalog health, NOT leadership (#264): every warm
+	// replica reports Ready (so `helm upgrade --wait` / Flux kstatus succeeds
+	// with replicaCount>1) and the Service may route a webhook to any of them —
+	// a follower then proxies work-bearing requests to the leader via fwd. The
+	// leader's address comes from the lease identity on this same serve port;
+	// an old-format identity (no IP, pre-#264 holder during a mixed-version
+	// rollout) yields no address and the follower sheds with 503 + Retry-After.
+	port := ServePort(*addr)
+	fwd := &server.Forward{
+		IsLeader:   leader.Load, // pinned true when leader election is disabled
+		LeaderAddr: func() string { return tracker.Addr(port) },
+		// SelfName/LeaderName close the takeover self-race: during the window
+		// after this pod wins the Lease but before IsLeader() flips — and, in a
+		// StatefulSet, while the Lease still names a dead predecessor that reused
+		// this pod's stable ordinal — the tracked holder's NAME is our own, so
+		// the follower serves locally instead of proxying to a stale IP / itself.
+		SelfName:   PodName(),
+		LeaderName: tracker.Name,
+		Log:        log,
+	}
+	srv := server.New(ReadyFunc(cat, CatalogExpected(cfg)), acts, built, pipe, metricsHandler, fwd, log)
+	if cz != nil {
+		go cz.Run(workCtx, cfg.Investigation.Coalesce.Debounce.Std()/2)
+	}
+	httpSrv := NewHTTPServer(*addr, srv.Handler())
+	// Graceful shutdown: on SIGTERM, stop accepting webhooks, let the in-flight
+	// investigation AND any detached Slack or Matrix mention handler (see
+	// server.Server.Drain — handleSlackEvent acks and returns before its work is
+	// done, so httpSrv.Shutdown alone does not wait for it) finish within a
+	// bounded grace (lease still held), then release.
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		<-ctx.Done()
+		log.Info("shutdown: stopping intake; draining in-flight investigation")
+		_ = httpSrv.Shutdown(context.Background())
+		dctx, cancelDrain := context.WithTimeout(context.Background(), drainGracePeriod)
+		// Detached mention handlers first: Slack's (srv.Drain) are a direct
+		// extension of the HTTP intake httpSrv.Shutdown just stopped; Matrix's
+		// (matrixDispatch.Drain, matrixBusyDispatch.Drain) are a direct extension
+		// of the /sync long-poll loop, whose dispatched work already runs on a
+		// context stripped of cancellation (thread.Dispatcher.Go), so it too
+		// survives independently of workCtx. None of these depend on
+		// workCtx/the leader lease — unlike the investigation queue — so
+		// draining them has no ordering requirement relative to stopWork()
+		// below. All five drains share dctx's single deadline rather than
+		// getting drainGracePeriod each, so total shutdown time stays bounded
+		// the same way it always has.
+		//
+		// The announcer is drained AFTER those three and that order is required,
+		// not cosmetic: every announcement is scheduled BY a mention handler, so
+		// the three drains above are exactly the code that can still hand it new
+		// work. Drained earlier, it would return while Slack's and Matrix's
+		// handlers were still landing knowledge writes, and each of those
+		// announcements — for a write already on the forge — would be dropped by
+		// a shutdown that looks like it waits. It sits before queue.Drain rather
+		// than last because the investigation queue schedules no announcements
+		// and can be slow: waiting on it first would spend the shared deadline
+		// and hand the announcer an already-expired context, which is the
+		// starvation server.Drain's own doc comment describes.
+		//
+		// Nil-safe: with notify.thread.announce_kb_updates off (the default)
+		// there is no announcer, and Drain on a nil one returns immediately.
+		srv.Drain(dctx)
+		matrixDispatch.Drain(dctx)
+		matrixBusyDispatch.Drain(dctx)
+		threadResponder.Announcer.Drain(dctx)
+		queue.Drain(dctx)
+		cancelDrain()
+		stopWork() // release the leader lease + stop the queue/watch/coalescer
+	}()
+	log.Info("fulcrum serving", "addr", *addr, "leader_election", useLE)
+	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		return err
+	}
+	<-drained // wait for the graceful drain to finish before exiting
+	return nil
+}
