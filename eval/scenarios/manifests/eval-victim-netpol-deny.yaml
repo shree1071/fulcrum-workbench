@@ -1,0 +1,10 @@
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: eval-victim-deny-egress
+  namespace: fulcrum-eval
+  labels: { fulcrum.io/eval: "true" }
+spec:
+  endpointSelector:
+    matchLabels: { app: eval-victim }
+  egress: [] # default-deny all egress for the victim
