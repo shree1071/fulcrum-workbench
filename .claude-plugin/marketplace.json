@@ -1,0 +1,12 @@
+{
+  "name": "fulcrum",
+  "owner": { "name": "Smaine Kahlouch" },
+  "description": "Claude Code plugins shipped with Fulcrum",
+  "plugins": [
+    {
+      "name": "kb-steward",
+      "source": "./plugins/kb-steward",
+      "description": "Interview-driven stewardship of a Fulcrum OKF knowledge catalog: seeding, post-incident capture, PR triage, maintenance"
+    }
+  ]
+}
