@@ -1,0 +1,44 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fulcrum.fullname" . }}
+  labels:
+    {{- include "fulcrum.labels" . | nindent 4 }}
+    # Distinguishes the scrapeable metrics Service from the StatefulSet's headless
+    # governing Service below. Both otherwise carry identical labels, so the
+    # VMServiceScrape (which selects selectorLabels) matched BOTH and scraped every
+    # pod twice, doubling all counters (e.g. recall tokens-spent, hits).
+    app.kubernetes.io/component: server
+spec:
+  type: {{ .Values.service.type }}
+  selector:
+    {{- include "fulcrum.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http
+      protocol: TCP
+{{- if eq .Values.workloadKind "StatefulSet" }}
+---
+# The governing Service a StatefulSet requires for pod ordinal DNS identity
+# (<pod>.<service>.<namespace>.svc). Headless (clusterIP: None) and selects ALL
+# replicas (not just the Ready leader, unlike the Service above) — publishBotReady
+# isn't needed here since nothing routes webhook traffic through it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fulcrum.fullname" . }}-headless
+  labels:
+    {{- include "fulcrum.labels" . | nindent 4 }}
+    app.kubernetes.io/component: headless
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "fulcrum.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http
+      protocol: TCP
+{{- end }}

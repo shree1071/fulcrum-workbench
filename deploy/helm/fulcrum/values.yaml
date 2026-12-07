@@ -1,0 +1,824 @@
+# 2+ replicas give failover: every warm replica reports Ready (so the Service may
+# round-robin webhooks across all of them), but only the elected leader runs the
+# investigation queue — a non-leader replica PROXIES incoming work to the leader
+# (single hop, learned from the Lease). `helm upgrade --wait` / Flux kstatus works
+# with any replica count. See config.leader_election below.
+replicaCount: 2
+
+# Readiness no longer gates on leadership (#264), so the historical rolling-update
+# deadlock (new pod not Ready until it leads, old leader holding the Lease) is gone
+# and RollingUpdate is viable. Recreate stays the shipped default because it avoids
+# two agent VERSIONS overlapping mid-rollout (briefly co-serving webhooks/leases).
+# Trade-off: ~20s downtime during the agent's own upgrade; crash-failover HA is
+# unaffected. Set RollingUpdate for near-zero-downtime upgrades once you've
+# validated it in your environment.
+updateStrategy: Recreate
+
+# Deployment (default) shares one PVC across every replica via persistence.existingClaim
+# (or the templated `<fullname>-data` claim) — fine for replicaCount=1. On a real
+# multi-node cluster with an RWO (single-attach) StorageClass, a second replicaCount>1
+# pod scheduled on a different node cannot attach that already-attached volume and
+# hangs. Set StatefulSet to give each replica its OWN volume via volumeClaimTemplates;
+# leader election (topology-agnostic — only the elected leader investigates) then
+# provides real HA. Trade-off: a new leader that takes over on a DIFFERENT replica's
+# volume starts with an empty local outcome ledger (the catalog is unaffected — it
+# re-clones from git). Only affects persistence.enabled=true; ConfigMap/emptyDir
+# catalog modes are unchanged either way.
+workloadKind: Deployment  # Deployment | StatefulSet
+
+# StatefulSet-only; ignored under Deployment (which uses updateStrategy above).
+# Empty defaults to RollingUpdate in the template — StatefulSet has no "Recreate".
+statefulsetUpdateStrategy: ""  # "" (-> RollingUpdate) | RollingUpdate | OnDelete
+
+image:
+  repository: ghcr.io/shree1071/fulcrum
+  tag: ""               # defaults to .Chart.AppVersion
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# Fulcrum configuration — rendered verbatim into a ConfigMap and mounted at
+# /etc/fulcrum/fulcrum.yaml. See docs/design.md for the full schema.
+config:
+  # Source enablement: a key under `sources.<name>` turns that source on; its value
+  # is the source's own config. Presence is enablement (e.g. `alertmanager: {}`).
+  # The webhook auth token stays server-level (server.webhook_token_env).
+  sources:
+    alertmanager: {}            # enable the Alertmanager/VMAlert webhook source
+    gitops:
+      enabled: true             # also react to Flux/Argo CD Ready=False
+    # pagerduty:                # enable the PagerDuty V3 incident webhook (POST /webhook/pagerduty)
+    #   secret_env: PAGERDUTY_WEBHOOK_SECRET  # env var NAME holding the subscription signing secret
+    #                                         # (verifies X-PagerDuty-Signature; required once a model
+    #                                         # is configured — fails closed otherwise)
+  triggers:
+    # Match POLICY for admitted alerts (enablement now lives under sources.alertmanager).
+    incidents:
+      match:
+        severity: [critical]
+      # Suppress re-investigation of a still-firing alert within this window. The code
+      # default is 0 (disabled) — without it, an alert that keeps firing burns a FULL
+      # paid LLM investigation on every Alertmanager repeat_interval. The chart ships
+      # 30m to bound cost/noise on a default install; set 0 to restore immediate
+      # re-investigation of every still-firing repeat.
+      dedup:
+        window: 30m
+      # Pre-investigation debounce: hold a NON-CRITICAL firing alert this long, then
+      # investigate only if it is STILL active — i.e. no matching Alertmanager
+      # `resolved` webhook arrived within the window. Skips self-resolving alerts (e.g.
+      # a KubeDaemonSetRolloutStuck during a Karpenter node-churn cycle) that would
+      # otherwise burn a full investigation on noise and are often already resolved by
+      # the time a finding lands. It also keeps such an alert's `resolved` webhook out
+      # of the outcome ledger, where it would credit a recalled entry's resolve rate
+      # for a resolution the diagnosis had nothing to do with.
+      #
+      # A `critical` alert is NEVER held — a debounce must never delay the first look at
+      # a page (the same invariant the coalescer honours by flushing criticals with no
+      # batching wait). Since the match policy above is `severity: [critical]`, this hold
+      # is effectively inert on the DEFAULT install; it starts filtering as soon as you
+      # widen `match.severity` (e.g. to include `warning`). Self-resolving CRITICALS are
+      # filtered by cancel_queued_on_resolve below instead, at zero added latency.
+      #
+      # Defaults to 60s (same as gitops_failures.debounce). Set `0s` to investigate
+      # immediately on every fire. Composes with coalesce (survivors are batched
+      # afterwards) and dedup (re-fires are still suppressed before the hold begins).
+      debounce: 60s
+      # When the Alertmanager `resolved` webhook arrives while the investigation is still
+      # QUEUED (accepted, not yet started), drop it. Defaults to true, and it is the only
+      # self-resolving filter a CRITICAL alert gets — the debounce above never holds one.
+      # It adds NO latency: nothing is waited on, the cancel simply races an investigation
+      # that has not begun. Set false to keep the post-hoc "why did it fire?" answer even
+      # after an alert self-resolves. An IN-FLIGHT investigation is never cancelled, and a
+      # coalesced multi-alert batch is not cancelled on one member's resolve.
+      cancel_queued_on_resolve: true
+    # Failure POLICY for the gitops source (enablement lives under sources.gitops).
+    gitops_failures:
+      # Debounce transient Flux failures: wait this long, then re-read the
+      # resource's Ready status and investigate only if it is STILL Ready=False.
+      # Filters reconcile-churn transients (e.g. a brief HealthCheckCanceled or an
+      # ArtifactFailed while a new artifact is mid-checkout) that clear on their own
+      # and would otherwise drive confident-but-wrong root causes. Defaults to 60s
+      # when omitted; set 0 to fire immediately on every Ready=False.
+      debounce: 60s
+  # HA: only the elected leader runs the informer + investigation queue. Every warm
+  # replica reports Ready (#264); a non-leader replica that receives a webhook
+  # proxies it to the leader (looked up via the Lease). Harmless with 1 replica.
+  leader_election:
+    enabled: true
+    name: fulcrum-leader
+  # Cost controls — these ship with SAFE, BOUNDED defaults (not unlimited) so a
+  # default install can't run away in LLM spend. Tune for your environment, or set
+  # a field to -1 for unlimited (where noted). Coalesce/rate-limit sub-fields left
+  # unset default in the agent to 30s debounce, 2m max-wait, 50 batch, 10m cooldown,
+  # 1h window.
+  investigation:
+    # CUMULATIVE token ceiling for ONE investigation: the provider-reported tokens of
+    # every model call it makes (loop + verify). When crossed, the agent is nudged to
+    # wrap up and forced to submit findings, then hard-stops and delivers what it has.
+    # -1 = unlimited.
+    #
+    # A QUARTER of this (100000 here) additionally bounds ONE request's estimated size,
+    # and mid-loop compaction triggers at 70% of that quarter (70000). The two are
+    # different problems: "the run spent too much in total" (reason=tokens_total) is
+    # fixed by raising this number, "one request is too big" (reason=tokens_request) by
+    # lowering max_tool_output_bytes or enabling compaction below.
+    #
+    # NOTE this bounds the WHOLE RUN, not one request — it used to bound only the next
+    # request. Read as a run budget the old 100000 default funded four or five steps, so
+    # the default was raised to 400000: an investigation whose every tool result hits
+    # max_tool_output_bytes costs ~327000 tokens over seven model calls, and an ordinary
+    # tool-heavy one (8 KiB results, twelve steps) ~379000. AN EXPLICIT VALUE HERE IS
+    # LEFT ALONE and is now read as a whole-run budget: if you pinned 100000, it still
+    # says 100000 and now means ~four steps. Set it to the total you are willing to pay
+    # per incident (summed across all turns), not the size of one turn.
+    #
+    # BUDGET FOR THIS NUMBER PLUS ONE REQUEST. The check compares the PROJECTED total
+    # (already spent + the request about to be sent), so a run stops on the first
+    # request that would cross — but that request is still sent, because the nudge has
+    # to give the model a turn to conclude. That conceded request is itself capped at the
+    # quarter above, so budget ~1.25x. Measured at these defaults: ~467000 tokens
+    # delivered against a 400000 ceiling (~1.17x).
+    max_tokens_per_investigation: 400000
+    # The same ceiling in USD, compared against the running estimated spend. OPT-IN:
+    # unset/0 = no cost ceiling. Deliberately not defaulted — a dollar figure depends on
+    # the model and rates you chose, so Fulcrum cannot pick one for you.
+    #
+    # REQUIRES model.pricing: with no rates configured there is no cost to compare and
+    # this can never fire (the agent warns loudly at startup if you set it anyway).
+    # max_cost_per_investigation: 2.50
+    # Cap each tool result fed back to the model (truncates large logs/diffs). -1 = unlimited.
+    max_tool_output_bytes: 32768
+    # How mid-loop history compaction treats the older tool outputs it elides once the
+    # estimate crosses the compaction target: 0.7x the PER-REQUEST budget, itself a
+    # quarter of max_tokens_per_investigation. "elide" (default) drops their
+    # bodies for short markers (lossy). "summarize" first asks a model for ONE compact
+    # factual digest of the elided batch per compaction event (routed to model.verify when
+    # set, else the main model) and keeps that in place of the markers; any summarizer
+    # error/refusal/truncation falls back to plain elision. Needs a token budget above.
+    # compaction: elide
+    # Interim progress delivery for long investigations (off by default). When enabled,
+    # deliver a ping (title, step count, tools used, latest interim text — redacted +
+    # escaped) every every_steps steps to notifiers that support it (Slack today).
+    # progress_updates:
+    #   enabled: true
+    #   every_steps: 5           # must be > 0 when enabled
+    # App-layer allowlist of namespaces the pod_logs / controller_logs tools may read
+    # RAW pod logs from, BEYOND the incident's own namespace (the incident namespace is
+    # always allowed at the app layer — RBAC still gates the actual read). Pod logs carry
+    # secrets/PII and are streamed to the external LLM, so the model is constrained here,
+    # not by Kubernetes RBAC alone. This MUST be a superset of where pods/log RBAC is
+    # granted (rbac.controllerLogNamespaces) or pod_logs is blocked at the app layer for
+    # those namespaces. LEAVE UNSET (commented) and the chart auto-defaults it to
+    # rbac.controllerLogNamespaces so the two stay in sync automatically — set it
+    # explicitly ONLY to widen/narrow beyond the RBAC scope.
+    # pod_log_namespaces: [flux-system]
+    coalesce:
+      enabled: true             # fold a correlated alert storm into ONE investigation
+      # debounce: 30s           # flush batch quiet for this long
+      # max_wait: 2m            # force flush even if alerts are STILL ARRIVING; a batch flushes on
+      #                         #   whichever of debounce/max_wait hits first, so raising this alone
+      #                         #   batches nothing — a quiet batch already left after `debounce`.
+      #                         #   Conversely, raising debounce ABOVE this does nothing either: keep
+      #                         #   max_wait > debounce or this cuts the wider batch short
+      # max_batch: 50           # flush when batch reaches this size
+      # cooldown: 10m           # suppress re-alerts for a group after a flush (a new critical
+      #                         #   alertname or a standing 👎 on the trigger bypasses suppression)
+      # correlation_labels: []  # group by label values instead of AM groupKey. REQUIRED to merge
+      #                         #   SIBLING alerts (KubeNodeNotReady + KubeNodeUnreachable on one
+      #                         #   node): the groupKey usually includes alertname, so they never
+      #                         #   share a key. Also needs a debounce wider than their arrival gap.
+    rate_limit:
+      max_per_window: 20        # cap investigations per window (window defaults to 1h);
+                                #   explicit 0 = unlimited; UNSET now defaults to 30
+      # window: 1h
+      # max_requeues: 3
+    # recurrence_cooldown: 30m  # OPT-IN: skip re-investigating a trigger looked at less than this long
+    #                           #   ago that already has a conclusive answer on record (a still-firing
+    #                           #   alert otherwise re-investigates every repeat_interval; a failing
+    #                           #   GitOps resource every ~10m resync). A trigger that has NEVER
+    #                           #   concluded always retries; a 👎 re-arms immediately.
+    #                           #   Requires outcome.ledger_path.
+  # Structured logging. In-cluster defaults to JSON so logs are ingestible by
+  # Loki / VictoriaLogs / CloudWatch; switch format to "text" for human-readable
+  # output. level: debug | info | warn | error. Both are overridable at runtime via
+  # the FULCRUM_LOG_FORMAT / FULCRUM_LOG_LEVEL env vars.
+  logging:
+    format: json
+    level: info
+  # OpenTelemetry self-instrumentation (Prometheus-format /metrics endpoint).
+  # Enable when a VMServiceScrape (or ServiceMonitor) will scrape this agent.
+  # A portable Grafana dashboard + PrometheusRule/VMRule alerts live under
+  # deploy/observability/ (see docs/observability.md).
+  telemetry:
+    metrics_enabled: false
+  # Phase-2 backlog groomer (lore curate). `stale_after` drives the lifecycle sweep;
+  # the Queue (promote solved→ready-to-merge on resolution) and Recurrence
+  # (open a knowledge-gap issue for repeatedly-unresolved patterns) passes also run
+  # when config.outcome.ledger_path is set (they read the outcome ledger).
+  curate:
+    stale_after: 720h          # close unprotected KB PRs idle longer than this; 0 disables
+    recurrence_threshold: 3    # open a knowledge-gap issue after this many unresolved occurrences; 0 ⇒ 3.
+                               # Also the trigger for escalating a closed-unmerged (human-rejected) KB
+                               # entry that keeps recurring: Fulcrum links the closed PR in a knowledge-gap
+                               # issue rather than reopening it.
+    # In-server scheduled sweeps (leader-only): the serve pod runs the grooming
+    # passes on a timer whenever the KB forge (forge.kb_repo + forge.github_app) is
+    # configured — no CronJob or shared ledger volume needed, and the ledger-backed
+    # passes read the pod's LIVE outcome ledger. Default mode is DRY-RUN: every
+    # candidate action is logged (and recorded in the actions.audit_log_path hash
+    # chain when set) but nothing is written to the forge until you set mode: apply.
+    sweeps:
+      mode: dry-run   # dry-run (default) | apply | "off" (quote off — YAML)
+      interval: 6h    # first sweep runs one full interval after startup; min 10m
+  # model:
+  #   base_url: https://vllm.svc/v1
+  #   model: <model-name>
+  #   api_key_env: OPENAI_API_KEY
+  #   # Opt-in reasoning depth: anthropic low|medium|high|max, openai-compatible
+  #   # minimal|low|medium|high; unsupported for gemini; empty = omitted (default).
+  #   # A model that doesn't support the knob returns a 400, classified permanent.
+  #   effort: high
+  #   # Opt into Anthropic adaptive extended thinking (anthropic-only; "adaptive" is the
+  #   # only value; rejected for other providers; empty = off). Give max_tokens headroom.
+  #   thinking: adaptive
+  #   # Per-investigation cost estimate (USD per million tokens; all >= 0). When set, the
+  #   # delivered finding gains a cost footer and the investigation_cost_usd metric is
+  #   # populated. Omit for token counts only. verify.pricing inherits these when unset.
+  #   pricing:
+  #     input_usd_per_mtok: 3.0
+  #     output_usd_per_mtok: 15.0
+  #     cached_input_usd_per_mtok: 0.3
+  #   # Route the adversarial verify pass to a cheaper/faster model to cut the
+  #   # +1-call-per-investigation cost (inherits the fields above unless overridden;
+  #   # omit to verify with the main model). Verify always runs — this only lowers cost.
+  #   verify:
+  #     model: <cheaper-model-name>
+  #   # Embeddings endpoint (OpenAI-compatible /embeddings) for hybrid recall — see
+  #   # catalog.instant_recall.hybrid. Unset ⇒ BM25-only recall.
+  #   embeddings:
+  #     base_url: https://vllm.svc/v1
+  #     model: <embedding-model-name>
+  #     api_key_env: OPENAI_API_KEY
+  # A System One decision model — NOT an LLM. It answers one bounded question and
+  # returns a calibrated probability, and it carries none of model:'s knobs because
+  # none of them mean anything to a model that emits no tokens.
+  #
+  # Enabling this sends alert titles, labels and runbook excerpts to a HOSTED third
+  # party with no published retention window; zero data retention exists but must be
+  # arranged with the vendor. There is no self-hosted option. Off by default.
+  # decision_model:
+  #   enabled: true
+  #   provider: typesafe
+  #   base_url: https://api.typesafe.ai
+  #   model: jev-latest
+  #   api_key_env: TYPESAFE_API_KEY   # the env var NAME, never the key
+  # catalog:
+  #   dir: /var/lib/fulcrum/catalog
+  #   # A second, read-only root of generic playbooks so kb_search is useful before
+  #   # you have curated anything. Never fires instant recall (its entries are
+  #   # resource-less by design) and the curator never writes to it. dir must differ
+  #   # from catalog.dir. See values-full.yaml for the annotated version.
+  #   commons:
+  #     url: https://github.com/shree1071/fulcrum-kb-commons
+  #     dir: /var/lib/fulcrum/commons
+  #     # Tracks branch `main` by default: upstream edits reach kb_search within a
+  #     # day, from a repo you do not control. Set `ref: v1.2.0` instead (a tag or a
+  #     # full commit id; mutually exclusive with branch) to freeze the corpus until
+  #     # you have reviewed what changed. Trade: reviewed updates vs shared fixes for
+  #     # free. Polling a pinned ref is a no-op.
+  #   instant_recall:
+  #     enabled: true
+  #     min_score: 1.0                 # similarity floor for the top hit (shipped default)
+  #     margin_gap: 1.0                # top hit must beat the runner-up by this (corpus-portable; not an absolute floor)
+  #     solo_floor: 4.0                # confident bar when there is only one hit
+  #     require_workload_match: false  # true = exact namespace+workload; false = namespace-level agreement is enough
+  #     # LLM reranker (ON by default when instant_recall is enabled): replaces the
+  #     # BM25-magnitude gate (solo_floor/margin_gap) with a CALIBRATED, corpus-independent
+  #     # match-confidence gate. One cheap call ranks the top-K structurally-agreeing
+  #     # candidates; fires only when the reranker's 0-1 confidence clears rerank_threshold.
+  #     # Routes to model.verify (cheaper/faster) when configured.
+  #     # COST: the call sits IN FRONT of the short-circuit, so it is paid whenever a
+  #     # structurally-agreeing candidate clears rerank_min_score — including the incidents
+  #     # that then fall through to a full investigation. At the default 0.1 (real enriched
+  #     # BM25 scores run ~0.1-1.2) that guard rarely trips, so budget one extra model call
+  #     # on nearly every investigation that surfaces such a candidate. Measure it:
+  #     # provider="rerank" on fulcrum_model_requests_total.
+  #     # rerank: false                # DEFAULT is on; set false to fall back to the legacy BM25-magnitude gate
+  #     rerank_threshold: 0.7          # calibrated match-confidence bar to short-circuit (probability; no per-corpus tuning)
+  #     rerank_k: 5                    # candidates ranked in the one call (bounded for cost)
+  #     rerank_min_score: 0.1          # trivial retrieval-score floor; below it the paid call is skipped (cost guard)
+  #     # Reranker backend: llm (default, the configured model) | jev (a decision model
+  #     # picks the runbook instead, off by default — requires decision_model.enabled)
+  #     # | shadow (jev runs alongside llm for comparison; llm's verdict still decides).
+  #     # rerank_backend: llm
+  #     # rerank_threshold_jev: 0.7      # jev's calibrated confidence bar (0,1]; REQUIRED when rerank_backend is jev. Shadow mode reads it too — see docs/configuration.md.
+  #     # EXPERIMENTAL hybrid recall: fuse BM25 + embeddings, gate on cosine similarity.
+  #     # Requires model.embeddings (above). TUNE the cosine thresholds against the
+  #     # instant-recall eval before relying on it — defaults are conservative placeholders.
+  #     hybrid: false
+  #     hybrid_min_score: 0.80         # cosine floor for the top hit
+  #     hybrid_margin_gap: 0.05        # cosine margin over the runner-up
+  # outcome:
+  #   ledger_path: /var/lib/fulcrum/catalog/outcomes.jsonl  # learning-loop outcome ledger.
+  #     Keep it UNDER catalog.mountPath and set persistence.enabled=true: the serve
+  #     Deployment writes it and the curate CronJob reads it, so both must mount the
+  #     SAME persistent volume. With persistence disabled they get separate ephemeral
+  #     volumes and `lore curate`'s Queue + Recurrence passes read an empty ledger
+  #     (the command warns loudly at startup when the ledger it sees is absent/empty).
+  # notify:
+  #   slack:
+  #     # Option A — incoming webhook (simplest):
+  #     webhook_url_env: SLACK_WEBHOOK_URL
+  #     # Option B — bot token (chat.postMessage; reuse an existing Slack app, e.g. Alertmanager's):
+  #     # bot_token_env: SLACK_BOT_TOKEN
+  #     # channel: "#alerts"            # channel ID or name (required with bot_token_env)
+  #     # signing_secret_env: SLACK_SIGNING_SECRET  # only needed for rung-2 approve/reject buttons
+  #     # feedback_buttons: true        # OPT-IN 👍/👎 rating buttons feeding the learning loop.
+  #     #   Requires Slack to reach POST /slack/interactions (Interactivity Request URL through
+  #     #   your ingress — same exposure as approve/reject buttons), plus signing_secret_env,
+  #     #   outcome.ledger_path AND a delivery target (Option A or Option B above — buttons
+  #     #   render on either). Startup fails loud if any is missing. Mount the secret too: an
+  #     #   EMPTY credential env var skips the Slack notifier entirely (startup warns, no
+  #     #   buttons are delivered and no rating can be recorded).
+  #     # thread_capture: true          # OPT-IN: a human reply in an investigation thread
+  #     #   ("@fulcrum note: …") is written into the knowledge base as a reviewed PR. Requires
+  #     #   Option B (bot_token_env + channel — a webhook returns no thread ts, so there's no
+  #     #   thread to attribute a reply to) PLUS signing_secret_env (mentions arrive on the
+  #     #   exposed POST /slack/events endpoint and must be signature-verified, same as
+  #     #   feedback_buttons above). Startup fails loud if either is missing; that endpoint
+  #     #   404s whenever this is off.
+  #     # silence_button: true          # OPT-IN 🔕: a third control beside 👍/👎 that suppresses
+  #     #   re-investigating this TriggerKey for a chosen window (notify.silence.windows below) —
+  #     #   no model call, no notification, no ledger open — until it expires, a CRITICAL fires, a
+  #     #   👎 lands (newest human wins), or the incident resolves. Gated INDEPENDENTLY of
+  #     #   feedback_buttons: enabling one does not render the other — but the 👎 escape needs a
+  #     #   👍/👎 control on SOME transport, so enabling this with neither feedback_buttons nor
+  #     #   matrix.feedback_reactions removes it (startup warns). Same requirements as
+  #     #   feedback_buttons (signing_secret_env + a delivery target), plus notify.silence and
+  #     #   outcome.ledger_path below.
+  #   matrix: { homeserver: https://matrix.org, room_id: "!r:hs", access_token_env: MATRIX_TOKEN }
+  #   # matrix.feedback_reactions: true  # OPT-IN 👍/👎 reactions feeding the learning loop.
+  #   #   ZERO-INGRESS (outbound /sync long-poll — nothing to expose, unlike Slack buttons).
+  #   #   Requires outcome.ledger_path; use an invite-only room (any member can vote).
+  #   # matrix.silence_reactions: true   # OPT-IN: a 🔕 reaction silences at notify.silence.windows[0]
+  #   #   (a bare reaction carries no duration). A `silence: <duration>` thread command offering the
+  #   #   full choice also needs matrix.thread_capture on. Gated independently of feedback_reactions,
+  #   #   sharing the same listener. Requires outcome.ledger_path and notify.silence below.
+  #   # OPT-IN: shared presets for the 🔕 control above, on either transport. Requires
+  #   # outcome.ledger_path and at least one of slack.silence_button / matrix.silence_reactions.
+  #   # silence:
+  #   #   windows: [1h, 4h, 24h]   # presets offered (2-5 entries ONLY when slack.silence_button is
+  #   #                             #   on: a UX bound, not a Slack one — one option is a button
+  #   #                             #   wearing a dropdown, six is a form. Matrix renders no menu and
+  #   #                             #   is unbounded); windows[0] is the Matrix default
+  #   #   max_window: 24h         # hard cap every window (and every silence: command) must respect
+  #   webhook:
+  #     url_env: FULCRUM_WEBHOOK_NOTIFY_URL   # POST findings JSON to this URL
+  # forge:
+  #   kb_repo: owner/name
+  #   base_branch: main
+  #   github_app: { app_id: 0, installation_id: 0, private_key_env: GITHUB_APP_PRIVATE_KEY }
+  #   # GitHub Enterprise Server ONLY — omit both for github.com.
+  #   github_api_url: https://ghe.example.com/api/v3
+  #   # git_host is the ONE host the forge credential may be sent to when Fulcrum clones
+  #   # (what_changed's GitOps repo, source_diff, the catalog git-sync); every other host
+  #   # clones anonymously, because a GitOps spec.source.repoURL is cluster state. It is
+  #   # DERIVED from github_api_url (or gitlab.base_url) and needs no value here — except
+  #   # on GitHub Enterprise with SUBDOMAIN ISOLATION, where the API is served from
+  #   # api.HOSTNAME while git stays on HOSTNAME. That one shape is unresolvable, so
+  #   # Fulcrum REFUSES TO START until you name the git host — a Helm-only install meets
+  #   # it as a CrashLoopBackOff, not as a warning:
+  #   #   github_api_url: https://api.ghe.example.com   # API (subdomain isolation)
+  #   #   git_host: ghe.example.com                     # git remotes / clone auth
+  #   # Bare hostname only: no scheme, path, port or userinfo.
+  #   # File-time dedup gate backend: bm25 (default, the dup_score threshold) | jev (a
+  #   # decision model answers "same incident pattern?", off by default — requires
+  #   # decision_model.enabled; asked only for a top hit at/above the related-entries
+  #   # floor 0.2, below which bm25 decides as it always did).
+  #   # dedup_backend: bm25
+  #   # dedup_skip_above: 0.9      # jev: above this confidence, skip filing (record a confirmation). REQUIRED when dedup_backend is jev
+  #   # dedup_annotate_above: 0.7  # jev: between this and skip_above, file with the suspect named in the PR description. REQUIRED when dedup_backend is jev
+  # Investigate signals (optional). metrics/logs enable query_metrics/query_logs.
+  # metrics: { url: http://vmsingle.observability.svc:8429 }   # PromQL (VictoriaMetrics/Prometheus)
+  # Logs backend (query_logs / logs_error_summary / discover_log_fields). The provider is
+  # auto-detected (Loki answers /loki/api/v1/status/buildinfo; anything else = VictoriaLogs);
+  # pin it with `provider:` if the backend is unreachable at chart-install time.
+  # logs:    { url: http://victorialogs.observability.svc:9428 }                # VictoriaLogs (LogsQL)
+  # logs:    { url: http://loki-gateway.observability.svc:80, provider: loki }  # Grafana Loki (LogQL)
+  # Network-flow signal (network_drops). PLUGGABLE + CNI-agnostic — no CNI assumed,
+  # none default-on. Choose ONE provider (see docs/data-sources.md):
+  # network:
+  #   provider: hubble                       # Cilium Hubble (requires the Cilium CNI)
+  #   hubble: { url: hubble-relay.kube-system:80 }
+  #   # provider: aws-vpc-flow-logs          # any AWS VPC (incl. EKS + AWS VPC CNI)
+  #   # aws: { region: eu-west-3, log_group: /aws/vpc/flowlogs }
+  #   # provider: gcp-firewall-logs          # any GCP VPC (incl. GKE)
+  #   # gcp: { project: my-gcp-project }
+  # Cloud control-plane context (cloud_what_changed / cloud_resource_health). OPT-IN —
+  # empty/unset provider disables both tools. Always in-cluster identity, never a
+  # static key:
+  #
+  # cloud:
+  #   provider: aws                        # CloudTrail + EC2/ASG/EKS; auth is EKS Pod Identity / IRSA
+  #   region: eu-west-3
+  #   cluster_name: my-eks-cluster
+  #
+  # cloud:
+  #   provider: gcp                        # Cloud Audit Logs + GKE/MIG/Compute; auth is GKE Workload Identity
+  #   # Every cloud.gcp field is OPTIONAL. On GKE, project, location and cluster name
+  #   # are all read from the metadata server, so `cloud: {provider: gcp}` alone is a
+  #   # complete config. Set cloud.gcp.{project,location,cluster_name} only to override
+  #   # autodetection — off-cluster, or scoping to a project other than the one GKE
+  #   # runs in:
+  #   # gcp: { project: my-gcp-project, location: europe-west1, cluster_name: my-gke-cluster }
+  #
+  # GCP auth is a Workload Identity DIRECT PRINCIPAL BINDING — there is no Google
+  # service account anywhere in this setup. Do NOT set serviceAccount.annotations
+  # below to "iam.gke.io/gcp-service-account": that annotation is for the OTHER
+  # (GSA-impersonation) flavor of Workload Identity, and setting it here silently
+  # redirects every GCP call to that GSA instead of the roles bound to the KSA below.
+  # A GSA that holds none of those roles fails with the exact same bare 403 as a
+  # missing binding — except the fix Fulcrum prints assumes direct binding and does
+  # NOT resolve it. Leave serviceAccount.annotations empty and bind the KSA itself:
+  #
+  #   PN=$(gcloud projects describe MY_PROJECT --format='value(projectNumber)')  # NUMBER, not id — principal:// rejects the id
+  #   for ROLE in roles/logging.viewer roles/container.clusterViewer roles/compute.viewer; do
+  #     gcloud projects add-iam-policy-binding MY_PROJECT --role="$ROLE" \
+  #       --member="principal://iam.googleapis.com/projects/$PN/locations/global/workloadIdentityPools/MY_PROJECT.svc.id.goog/subject/ns/fulcrum/sa/fulcrum"
+  #   done
+  # Source-repo allowlist (source_diff). OPT-IN — unset ⇒ the tool is not registered.
+  # Lets the agent diff app/module source between two versions a bump names (e.g.
+  # image v1.2.2→v1.2.3), reading the offending commit. Patterns are host/org/repo
+  # globs; matching is server-side. Private GitHub repos reuse forge.github_app
+  # (contents:read); the token is confined to the forge host (see docs/configuration.md).
+  # source_repos:
+  #   allow:
+  #     - github.com/acme/*                  # every repo under the org
+  #     # - gitlab.com/acme/infra-modules    # or an exact host/org/repo
+
+# Secret-backed env vars (model API key, Slack webhook, Matrix token, GitHub key).
+# Reference an existing Secret — Fulcrum never inlines credentials.
+envFrom: []
+#   - secretRef:
+#       name: fulcrum-secrets
+env: []
+#   - name: OPENAI_API_KEY
+#     valueFrom:
+#       secretKeyRef: { name: fulcrum-secrets, key: openai-api-key }
+# Extra volumes and mounts of the fulcrum container, appended after the chart's own. Off by default.
+# For a file the config points at, e.g. the private CA of factory.ca_file:
+#   extraVolumes:
+#     - name: factory-ca
+#       configMap: { name: factory-ca }
+#   extraVolumeMounts:
+#     - { name: factory-ca, mountPath: /etc/fulcrum-factory-ca, readOnly: true }
+#   # Not under /etc/fulcrum: that is the config's read-only mount, and a pod cannot create a mount inside it.
+extraVolumes: []
+extraVolumeMounts: []
+
+# Mount an OKF knowledge catalog (e.g. a ConfigMap of runbooks) so kb_search works.
+# Set config.catalog.dir to mountPath to enable it.
+catalog:
+  configMap: ""                       # ConfigMap of OKF .md files (static mode)
+  gitSync: false                      # writable mirror for config.catalog.git (closes the read/write loop)
+  mountPath: /var/lib/fulcrum/catalog
+
+# Durability for the writable data path (catalog.mountPath) where the outcome
+# ledger and the hash-chained audit log live. Disabled by default: the data path
+# is an emptyDir and is DESTROYED on pod restart, upgrade, or leader failover.
+# Enable to back it with a volume so the outcome ledger + audit log survive pod
+# restarts. Two HA shapes, picked via workloadKind above:
+#   - workloadKind: Deployment (default) + accessModes: [ReadWriteMany] (e.g. EFS) —
+#     every replica shares the SAME volume, so a new leader keeps the ledger/audit
+#     log with zero data loss on failover. Requires an RWX-capable StorageClass.
+#   - workloadKind: StatefulSet + accessModes: [ReadWriteOnce] (e.g. EBS) — each
+#     replica gets its OWN volume via volumeClaimTemplates; no RWX needed, but a
+#     new leader taking over on a different replica starts with an empty ledger.
+# Leave disabled (emptyDir) for non-HA / ephemeral setups.
+persistence:
+  enabled: false
+  storageClass: ""
+  accessModes: ["ReadWriteMany"]
+  size: 1Gi
+  existingClaim: ""                   # reuse a pre-provisioned PVC instead of templating one
+
+# Keeps at least one replica available during voluntary disruptions (only applied
+# when replicaCount > 1).
+podDisruptionBudget:
+  create: true
+  minAvailable: 1
+
+service:
+  type: ClusterIP
+  port: 8080                          # the /webhook/alertmanager + /healthz + /metrics port
+
+# Health probes. The agent has a non-trivial warm-up: the HTTP server (and so
+# /healthz) comes up within ~1s, but /readyz stays 503 until — for a git-sync
+# catalog — the first clone+index completes (a real KB repo can take many
+# seconds). Readiness does NOT depend on leadership (#264): every replica whose
+# catalog is warm reports Ready, leader and standby alike, so `helm upgrade
+# --wait` / Flux kstatus succeeds with replicaCount>1. A non-leader replica that
+# receives a webhook proxies it to the leader.
+#
+# A startupProbe on /healthz owns the cold-start window: while it runs, the
+# liveness + readiness probes are suppressed, so warm-up never emits premature
+# "Unhealthy" readiness events. Once it passes once, the readiness probe takes
+# over and liveness guards against a genuine process hang on its normal cadence.
+# The startupProbe targets /healthz, NOT /readyz: a slow first catalog sync must
+# delay readiness, never get the pod killed. Liveness is deliberately NOT
+# loosened — it still trips a real hang.
+probes:
+  startup:
+    enabled: true            # set false to skip the startupProbe (e.g. very fast static catalog)
+    periodSeconds: 2
+    failureThreshold: 30     # warm-up budget = periodSeconds * failureThreshold = 60s
+    timeoutSeconds: 2
+  liveness:
+    periodSeconds: 10
+    failureThreshold: 3
+    timeoutSeconds: 2
+  readiness:
+    periodSeconds: 5         # keep tight so a cold/broken catalog surfaces in endpoints fast
+    failureThreshold: 3
+    timeoutSeconds: 2
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+# ClusterRole granting the React/what-changed reads: watch Flux Kustomizations,
+# read GitRepositories. Cluster-scoped because the informer watches all namespaces.
+rbac:
+  create: true
+  # allowActions grants patch on GitOps resources (Flux Kustomizations/HelmReleases,
+  # Argo CD Applications) for rung-2 execution
+  # (config.actions.mode: approve). Off by default — read-only without it.
+  allowActions: false
+  # Namespaces where the agent may patch GitOps resources (suspend/resume/reconcile;
+  # for Argo CD this is where your Application objects live, e.g. argocd).
+  # Granted as namespace-scoped Roles ONLY here — never cluster-wide — so the blast
+  # radius is bounded. Mirror config.actions.allow.namespaces. Empty = no patch
+  # rights at all (actions fail closed at the RBAC layer even if mode is enabled).
+  actionNamespaces: []
+  # Namespaces where the agent may read RAW pod logs (pods/log) for the controller_logs
+  # tool. Granted as namespace-scoped Roles ONLY — never cluster-wide — because pod logs
+  # routinely contain secrets/tokens/PII and tool output is sent to an external LLM.
+  # The controller_logs tool only ever reads the Flux controllers (source/kustomize/
+  # helm/notification), which live in flux-system by convention, so the default is the
+  # single flux-system namespace. Override ONLY if you relocate the Flux controllers.
+  # For ArgoCD deployments (config.gitops.engine: argocd), override to [argocd] instead.
+  # Cluster-wide `pods` get/list (pod STATUS, not log bodies) stays in the ClusterRole
+  # because pod_status/kube_events triage arbitrary incident namespaces. Redacting
+  # secrets that still surface via status/event messages and these log bodies is a
+  # separate follow-up (see roadmap R19).
+  #
+  # PAIRING: this list is the RBAC scope (where pods/log is granted). The app-layer
+  # allowlist that gates which namespaces the pod_logs tool may actually read
+  # (config.investigation.pod_log_namespaces) auto-tracks this value unless overridden,
+  # so the two never drift. If you set config.investigation.pod_log_namespaces
+  # explicitly, keep it a superset of this list or pod_logs is blocked at the app layer.
+  controllerLogNamespaces:
+    - flux-system
+  # skipMissingControllerLogNamespaces: skip the per-namespace controller_logs
+  # Role/RoleBinding for any controllerLogNamespaces entry that does not exist at
+  # install time, instead of failing the whole release with `namespaces "<ns>" not
+  # found`. Default true so a bare `helm install` — or one that runs before Flux/
+  # Argo CD is installed — succeeds; the RBAC is created the moment the namespace
+  # (and thus the GitOps controllers whose logs it grants) exists, via `helm upgrade`.
+  # Relies on Helm's `lookup`, which has cluster access during a real install/upgrade
+  # (including Flux's helm-controller) but NOT during client-side rendering
+  # (`helm template`, Argo CD's diff) — there every namespace reads as missing and the
+  # Role is skipped. If you render client-side (e.g. deploy via Argo CD) and guarantee
+  # the namespace exists, set this false to keep the RBAC deterministic.
+  skipMissingControllerLogNamespaces: true
+  # resource_spec reads an arbitrary object's .spec/.status: a Service selector matching no
+  # pods, a scrape CR pointing at an absent namespace, a NetworkPolicy with no egress to
+  # kube-dns, an HPA on a metric nothing reports. Resolution is discovery-driven, so the
+  # tool handles any kind — but only what RBAC actually grants, and the rules above cover
+  # Flux, Argo CD, events and pods and nothing else. Without this list every one of those
+  # questions comes back "forbidden".
+  #
+  # A read-only (get) allowlist of SPEC-BEARING kinds. Add your operators' CRDs here; a
+  # kind that is absent is reported to the agent as a denial, never as a missing object.
+  #
+  # THIS IS A DEFAULT GRANT, NOT AN OPT-IN MENU. The list below ships POPULATED and is
+  # rendered into the ClusterRole, so a `helm upgrade` that changes no values adds these
+  # 10 rules — 28 resource types, 23 of them granted nowhere else — as cluster-wide `get`
+  # on the ServiceAccount. Read it as "what you are about to grant", not as "examples you
+  # may enable".
+  #
+  # `get` AND `list`, because TWO tools read through these rules and they need
+  # different verbs. resource_spec reads one object BY NAME (`get`); list_resources
+  # ENUMERATES a kind (`list`), and it is registered automatically alongside
+  # resource_spec — pairing them is deliberate, see investigate.go.
+  #
+  # Granting `get` alone therefore ships list_resources permanently denied: the tool
+  # is offered to the model, the model calls it, and the answer is "forbidden" for
+  # every kind. The agent reports that as a DATA GAP rather than an error, so it
+  # reasons around the missing evidence and nothing in the logs says why. Observed on
+  # a real cluster in 2026-08: three separate investigations reported gaps that were
+  # all this one missing verb.
+  #
+  # ── ADDING A RULE REPLACES THIS LIST. IT DOES NOT MERGE. ────────────────────────
+  #
+  # This is a YAML list, so Helm `--set-file`/values overlays and Kustomize patches
+  # REPLACE it wholesale. Writing:
+  #
+  #   rbac:
+  #     resourceSpecRules:
+  #       - apiGroups: ["cloud.example.com"]      # <- your CRD
+  #         resources: ["widgets"]
+  #         verbs: ["get", "list"]
+  #
+  # does not add an eleventh rule; it leaves you with ONE, and silently drops the ten
+  # below. Everything the agent could previously read — Deployments, Services, PVCs,
+  # HPAs, the scrape CRs — becomes "forbidden", with no error at install time and no
+  # warning at runtime. To extend, COPY the whole list and append.
+  #
+  # TO DECLINE THE WHOLE GRANT:
+  #
+  #   rbac:
+  #     resourceSpecRules: []      # ClusterRole drops back to its 9 base rules
+  #
+  # An empty list renders cleanly (the template guards the block) and costs you exactly
+  # one tool: resource_spec answers "forbidden" for every kind not already granted above.
+  # It does NOT break workload_ownership — the owner-chain kinds are granted separately
+  # and unconditionally in templates/rbac.yaml, precisely so narrowing this list cannot
+  # silently truncate an owner chain. Narrow the list freely; it is yours to scope.
+  #
+  # DO NOT replace this with `resources: ["*"]`. A wildcard includes `secrets`, and the
+  # ServiceAccount's token then reads every Secret in the cluster. The tool itself refuses
+  # the Secret kind — before AND after resolution — but that refusal is an application-layer
+  # policy, not a boundary: RBAC is the boundary. If you must use a wildcard, keep secrets
+  # out of the grant.
+  #
+  # Kinds with NEITHER .spec NOR .status are deliberately absent (ServiceAccount,
+  # EndpointSlice, StorageClass, ConfigMap …): the tool renders only those two sections,
+  # so the read returns "spec: (none — this kind has no spec)" while the grant stays
+  # entirely real. serviceaccounts in particular was granted and removed — a cluster-wide
+  # read of every ServiceAccount exposes the IRSA / Workload-Identity role ARNs in its
+  # annotations and names every Secret in its `secrets`/`imagePullSecrets`, and returns
+  # nothing to the tool in exchange. Do not re-add a kind here without checking it has a
+  # spec or a status to read.
+  resourceSpecRules:
+    - apiGroups: [""]
+      resources: ["services", "persistentvolumeclaims", "persistentvolumes", "nodes", "namespaces"]
+      verbs: ["get", "list"]
+    - apiGroups: ["apps"]
+      resources: ["deployments", "statefulsets", "daemonsets", "replicasets"]
+      verbs: ["get", "list"]
+    - apiGroups: ["batch"]
+      resources: ["jobs", "cronjobs"]
+      verbs: ["get", "list"]
+    - apiGroups: ["networking.k8s.io"]
+      resources: ["ingresses", "networkpolicies", "ingressclasses"]
+      verbs: ["get", "list"]
+    - apiGroups: ["autoscaling"]
+      resources: ["horizontalpodautoscalers"]
+      verbs: ["get", "list"]
+    - apiGroups: ["policy"]
+      resources: ["poddisruptionbudgets"]
+      verbs: ["get", "list"]
+    # storageclasses is NOT here on purpose: it has no .spec and no .status, so the read
+    # comes back empty. "A PVC bound to a vanished storage class" is answered from the
+    # PVC's own spec/status, which IS granted above.
+    - apiGroups: ["storage.k8s.io"]
+      resources: ["volumeattachments"]
+      verbs: ["get", "list"]
+    - apiGroups: ["apiextensions.k8s.io"]
+      resources: ["customresourcedefinitions"]
+      verbs: ["get", "list"]
+    # Scrape/alert CRs: the case this tool was built for was a VMServiceScrape whose
+    # namespaceSelector named a namespace that did not exist. A rule naming an API group
+    # the cluster does not serve is inert, so both operators are listed by default.
+    - apiGroups: ["operator.victoriametrics.com"]
+      resources: ["vmservicescrapes", "vmpodscrapes", "vmscrapeconfigs", "vmrules", "vmagents", "vmalerts"]
+      verbs: ["get", "list"]
+    - apiGroups: ["monitoring.coreos.com"]
+      resources: ["servicemonitors", "podmonitors", "prometheusrules", "probes"]
+      verbs: ["get", "list"]
+
+# Default-deny NetworkPolicy: restrict ingress to the webhook/health port and egress
+# to DNS + HTTPS + the Kubernetes API. Tighten egress to your model/git/observability
+# CIDRs in production. Disable if you manage network policy out of band.
+networkPolicy:
+  enabled: true
+  # Strict egress. false (default): the agent may egress to ANY destination on 443/6443
+  # (the Kubernetes API plus your model / git-forge / observability endpoints) — it works
+  # out of the box. true: DENY egress by default and allow ONLY the destinations declared
+  # under `egress` below — you MUST then list your model/forge/observability endpoints, or
+  # the agent cannot reach them. DNS is scoped to the cluster DNS service in BOTH modes.
+  # In strict mode the three Google API hosts must also be reachable on 443 —
+  # logging.googleapis.com (the what-changed lens), container.googleapis.com and
+  # compute.googleapis.com (node health). Add them under `egress` below; the metadata
+  # toggle above covers only the token fetch, not the API calls it authenticates.
+  strict: false
+  egress:
+    # DNS egress is scoped to the cluster DNS service by default — a safe, free hardening
+    # applied in both modes. If your DNS pods use different labels, override the selectors;
+    # set toClusterDNS: false to allow port 53 to any destination.
+    dns:
+      toClusterDNS: true
+      namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    # The lists below are consulted ONLY under strict: true — declare where the agent may
+    # reach out so the empty-by-default deny still lets real traffic through.
+    allowedCIDRs: []        # off-cluster endpoints on 443 (model API, git forge, observability), e.g. ["203.0.113.10/32"]
+    namespaceSelectors: []  # in-cluster backends on 443, e.g. [{ matchLabels: { kubernetes.io/metadata.name: monitoring } }]
+    apiServerCIDRs: []      # the Kubernetes API server endpoint(s) on 6443, e.g. ["10.0.0.1/32"]
+  extraEgress: []   # appended verbatim in BOTH modes — the escape hatch for anything custom
+  # Scope ingress to the webhook port. Empty (default) leaves it permissive
+  # (no `from:` ⇒ all sources allowed) so installs don't break on upgrade.
+  #
+  # RISK: with the default empty list, ANY pod in the cluster can reach the webhook
+  # port — and the webhook itself is UNAUTHENTICATED unless you also set
+  # server.webhook_token_env. Combined, that means any workload on the cluster (a
+  # compromised or merely misconfigured neighbor) can POST synthetic alerts and
+  # trigger paid LLM investigations at will, burning your model spend. Set
+  # ingressFrom to restrict callers to your Alertmanager namespace, AND set
+  # server.webhook_token_env — see docs/security-model.md.
+  #
+  # Example — only the monitoring namespace may POST alerts:
+  #   ingressFrom:
+  #     - namespaceSelector:
+  #         matchLabels:
+  #           kubernetes.io/metadata.name: monitoring
+  ingressFrom: []
+  # Cloud in-cluster identity, Cilium only. Each toggle renders its OWN
+  # CiliumNetworkPolicy, and the two rules are NOT interchangeable:
+  #
+  #   awsPodIdentity      -> toEntities: [host]           (169.254.170.23, EKS Pod Identity)
+  #   gcpWorkloadIdentity -> toCIDR: 169.254.169.254/32   (the GKE metadata server)
+  #
+  # Both endpoints are link-local addresses on :80, which is why these once shared a
+  # single `toEntities: [host]` rule. That was wrong: Cilium does NOT classify
+  # 169.254.169.254 as the host entity on GKE, so the shared rule matched nothing and
+  # every metadata call was dropped. Measured on GKE Standard 1.35.6 with self-managed
+  # Cilium — `toEntities: [host]` timed out, `toCIDR` returned the project id (#562).
+  # Set the one that matches cloud.provider; do not assume the other would also work.
+  #
+  # Worth enabling deliberately rather than discovering, because on neither cloud does
+  # the failure look like a network failure. With no token the cloud SDK reports a
+  # CREDENTIALS error, and on GCP autodetection then fails with "project is required
+  # (set cloud.gcp.project)" — which reads as a config problem, so the operator hardcodes
+  # the three values, "fixes" the symptom, and still has no token for the API calls that
+  # come later. Nothing in that chain mentions egress.
+  #
+  # This is the CREDENTIAL fetch only — the cloud API calls it authorises are ordinary
+  # 443 egress and need their own rule under `egress` in strict mode.
+  awsPodIdentity: false
+  gcpWorkloadIdentity: false
+
+# VictoriaMetrics VMServiceScrape: creates a scrape target for the /metrics endpoint.
+# Requires the VictoriaMetrics Operator CRD to be installed in the cluster.
+# Enable together with config.telemetry.metrics_enabled.
+vmServiceScrape:
+  enabled: false
+  interval: 30s     # scrape interval
+  path: /metrics    # metrics endpoint path (served on service.port)
+
+# The agent runs cluster-wide informers (Kustomizations/HelmReleases), a bleve
+# catalog index, a git-sync mirror, and multi-tool LLM investigations. A thorough
+# run (a "pro" model over up to maxSteps=20, each call re-sending the growing
+# message history plus tool outputs) is the memory peak — 768Mi OOMKilled such a
+# run, so the limit is 1.5Gi. Idle is ~15-30Mi; CPU stays modest.
+resources:
+  requests:
+    cpu: 50m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 1536Mi
+
+# Restricted PSS-compliant defaults.
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+podAnnotations: {}
+
+# Phase-2 backlog groomer (lore curate) as a scheduled Job — the OUT-OF-SERVER
+# alternative to config.curate.sweeps (which the serve pod runs itself, leader-only,
+# dry-run by default). Prefer the in-server sweeps: the CronJob needs the outcome
+# ledger on a shared volume to run its ledger-backed passes. Both paths are
+# idempotent, so enabling both is safe, just redundant.
+curate:
+  cronjob:
+    enabled: false
+    schedule: "0 * * * *"   # hourly

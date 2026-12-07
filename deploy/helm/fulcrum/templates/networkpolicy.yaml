@@ -1,0 +1,175 @@
+{{- if .Values.networkPolicy.enabled -}}
+# Network posture for the agent. Ingress: only the webhook/health port is reachable. Egress:
+# DNS is scoped to the cluster DNS service, and HTTPS + the Kubernetes API are allowed to any
+# destination by default. Set networkPolicy.strict=true to deny egress by default and allow only
+# the destinations declared in networkPolicy.egress (model/forge/observability CIDRs, in-cluster
+# namespaceSelectors, and the API server); networkPolicy.extraEgress is appended in either mode.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "fulcrum.fullname" . }}
+  labels:
+    {{- include "fulcrum.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "fulcrum.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.service.port }}
+      {{- with .Values.networkPolicy.ingressFrom }}
+      # Scope who may reach the webhook port (e.g. the Alertmanager namespace).
+      # Empty (default) ⇒ no `from:` ⇒ all sources allowed (permissive, no break).
+      from:
+        # Replica-to-replica forwarding (#264): a non-leader replica proxies
+        # work-bearing requests to the leader pod on this same port, so peer
+        # pods of this release must stay reachable however ingressFrom narrows
+        # the external sources.
+        - podSelector:
+            matchLabels:
+              {{- include "fulcrum.selectorLabels" $ | nindent 14 }}
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  egress:
+    # Replica-to-replica forwarding (#264): a non-leader replica proxies
+    # work-bearing requests to the leader pod on the serve port. Allowed in BOTH
+    # egress modes — the permissive default only opens 443/6443 and strict mode
+    # denies by default, so without this rule forwarding would be silently
+    # dropped by the CNI.
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "fulcrum.selectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.service.port }}
+    # DNS — scoped to the cluster DNS service by default (override/disable via networkPolicy.egress.dns).
+    {{- if .Values.networkPolicy.egress.dns.toClusterDNS }}
+    - to:
+        - namespaceSelector:
+            {{- toYaml .Values.networkPolicy.egress.dns.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml .Values.networkPolicy.egress.dns.podSelector | nindent 12 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- else }}
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- end }}
+    {{- if .Values.networkPolicy.strict }}
+    # strict: deny egress by default — allow only the declared destinations.
+    {{- range .Values.networkPolicy.egress.allowedCIDRs }}
+    - to:
+        - ipBlock:
+            cidr: {{ . | quote }}
+      ports:
+        - protocol: TCP
+          port: 443
+    {{- end }}
+    {{- range .Values.networkPolicy.egress.namespaceSelectors }}
+    - to:
+        - namespaceSelector:
+            {{- toYaml . | nindent 12 }}
+      ports:
+        - protocol: TCP
+          port: 443
+    {{- end }}
+    {{- range .Values.networkPolicy.egress.apiServerCIDRs }}
+    - to:
+        - ipBlock:
+            cidr: {{ . | quote }}
+      ports:
+        - protocol: TCP
+          port: 6443
+    {{- end }}
+    {{- else }}
+    # permissive default: HTTPS (model/git/observability) + the Kubernetes API to any destination.
+    - ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 6443
+    {{- end }}
+    {{- with .Values.networkPolicy.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- if .Values.networkPolicy.awsPodIdentity }}
+---
+# EKS Pod Identity: allow the credential endpoint on the node's host network.
+#
+# The Pod Identity agent genuinely runs on the node host network at 169.254.170.23:80,
+# and Cilium classifies it as the "host" entity — which a Kubernetes NetworkPolicy
+# ipBlock cannot match, so without this the credential fetch is silently DROPPED and no
+# ipBlock rule can fix it.
+#
+# The failure does not look like a network failure. With no token the AWS SDK reports a
+# CREDENTIALS error, so the operator goes looking at IAM while nothing anywhere mentions
+# egress.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ include "fulcrum.fullname" . }}-aws-pod-identity
+  labels:
+    {{- include "fulcrum.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "fulcrum.selectorLabels" . | nindent 6 }}
+  egress:
+    - toEntities: [host]
+      toPorts:
+        - ports:
+            - port: "80"
+              protocol: TCP
+{{- end }}
+{{- if .Values.networkPolicy.gcpWorkloadIdentity }}
+---
+# GKE Workload Identity: allow the metadata server by ADDRESS, not by the host entity.
+#
+# This is a separate policy from the AWS one above, and the difference is load-bearing
+# rather than cosmetic. Both endpoints are link-local addresses on :80, which is why
+# these two were once merged into a single `toEntities: [host]` rule — reasoning that
+# "the node's host entity on :80" covered both clouds. It does not. Cilium does NOT
+# classify 169.254.169.254 as the host entity on GKE, so that rule matched nothing and
+# every metadata call was dropped. Measured on GKE Standard 1.35.6-gke.1710000 with
+# self-managed Cilium, from a pod carrying these same labels (#562):
+#
+#   toEntities: [host]              -> curl 169.254.169.254/... timed out
+#   toCIDR: [169.254.169.254/32]    -> returned the project id
+#
+# Adding the toCIDR rule was the only change between a startup that logged
+# `source:"unresolved"` and one that logged `source:"metadata-server"`.
+#
+# Do not re-merge these two policies. The endpoints look interchangeable and are not.
+#
+# The failure is worse than a plain drop, because it does not present as a network
+# problem: autodetection fails, Fulcrum reports `gcp: project is required (set
+# cloud.gcp.project)`, and an operator who follows that hardcodes the three values and
+# "fixes" the symptom — while ADC still cannot mint a token for the API calls that come
+# later, and nothing in the chain has mentioned egress.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ include "fulcrum.fullname" . }}-gcp-workload-identity
+  labels:
+    {{- include "fulcrum.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "fulcrum.selectorLabels" . | nindent 6 }}
+  egress:
+    - toCIDR: ["169.254.169.254/32"]
+      toPorts:
+        - ports:
+            - port: "80"
+              protocol: TCP
+{{- end }}
+{{- end }}

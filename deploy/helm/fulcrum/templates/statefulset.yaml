@@ -1,0 +1,52 @@
+{{- if eq .Values.workloadKind "StatefulSet" }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "fulcrum.fullname" . }}
+  labels:
+    {{- include "fulcrum.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  serviceName: {{ include "fulcrum.fullname" . }}-headless
+  # Parallel: with per-replica volumes (no shared RWO to serialize on) and leader
+  # election deciding who's active, there's no reason to wait for ordinal N-1's
+  # rollout before starting N — that would only slow failover.
+  podManagementPolicy: Parallel
+  # StatefulSet's updateStrategy has a different type enum than Deployment's
+  # (RollingUpdate|OnDelete, no "Recreate") so .Values.updateStrategy — Deployment-
+  # shaped, defaults to "Recreate" — isn't reused here. RollingUpdate can hit the
+  # same old-leader-holds-the-Lease stall the Deployment comment warns about; if
+  # that bites, override with `--set-string statefulsetUpdateStrategy=OnDelete` for
+  # manual, explicit rollouts instead.
+  updateStrategy:
+    type: {{ .Values.statefulsetUpdateStrategy | default "RollingUpdate" }}
+  selector:
+    matchLabels:
+      {{- include "fulcrum.selectorLabels" . | nindent 6 }}
+  template:
+    {{- include "fulcrum.podTemplate" . | nindent 4 }}
+  {{- if .Values.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: catalog
+        labels:
+          # selectorLabels ONLY — never the full label set. volumeClaimTemplates are
+          # immutable, and fulcrum.labels embeds helm.sh/chart + app.kubernetes.io/version:
+          # any chart/app version bump would change the template and make EVERY
+          # StatefulSet upgrade fail server-side apply ("Forbidden: updates to
+          # statefulset spec…"), looping Flux into rollback. Found live upgrading
+          # 0.6.1→0.7.0. Existing releases created with the old labels need a one-time
+          # `kubectl delete sts <name> --cascade=orphan` (pods/PVCs untouched) before
+          # the next upgrade — see docs/upgrade-uninstall.md.
+          {{- include "fulcrum.selectorLabels" . | nindent 10 }}
+      spec:
+        accessModes:
+          {{- toYaml .Values.persistence.accessModes | nindent 10 }}
+        resources:
+          requests:
+            storage: {{ .Values.persistence.size }}
+        {{- if .Values.persistence.storageClass }}
+        storageClassName: {{ .Values.persistence.storageClass | quote }}
+        {{- end }}
+  {{- end }}
+{{- end }}

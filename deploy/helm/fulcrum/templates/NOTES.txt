@@ -1,0 +1,60 @@
+Fulcrum is deployed as {{ include "fulcrum.fullname" . }} in namespace {{ .Release.Namespace }}.
+
+Webhook + health endpoint (ClusterIP):
+  http://{{ include "fulcrum.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}
+    POST /webhook/alertmanager   — incident trigger
+    GET  /healthz                — health
+
+Point Alertmanager at the webhook:
+  receivers:
+    - name: fulcrum
+      webhook_configs:
+        - url: http://{{ include "fulcrum.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}/webhook/alertmanager
+
+Quick check:
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "fulcrum.fullname" . }} -f
+
+{{- if not .Values.config.model }}
+
+NOTE: no `config.model` set — Fulcrum runs the read-only log-only investigator.
+Set config.model.{base_url,model,api_key_env} to enable LLM investigations.
+{{- end }}
+
+{{- if and .Values.networkPolicy.enabled (not .Values.networkPolicy.ingressFrom) }}
+
+WARNING: networkPolicy.ingressFrom is empty — the webhook/health port
+({{ .Values.service.port }}) is reachable from ANY pod in the cluster. If the
+webhook is also unauthenticated (no config.server.webhook_token_env), any
+in-cluster workload can POST synthetic alerts and trigger paid LLM
+investigations at will. Set networkPolicy.ingressFrom to your Alertmanager
+namespace and config.server.webhook_token_env — see docs/security-model.md.
+{{- end }}
+
+{{- if and .Values.curate.cronjob.enabled (dig "outcome" "ledger_path" "" .Values.config) (not .Values.persistence.enabled) }}
+
+WARNING: the curate CronJob is enabled with config.outcome.ledger_path set, but
+persistence.enabled is false. The Deployment and the CronJob then each get their
+OWN ephemeral catalog volume, so the CronJob's `lore curate` reads an EMPTY
+outcome ledger and the Queue + Recurrence passes silently do nothing.
+Enable persistence (a ReadWriteMany volume) and keep outcome.ledger_path under
+catalog.mountPath ({{ .Values.catalog.mountPath }}) so both pods share the ledger.
+{{- end }}
+
+{{- if and (or (dig "notify" "slack" "thread_capture" false .Values.config) (dig "notify" "matrix" "thread_capture" false .Values.config)) (not (and .Values.persistence.enabled (eq .Values.workloadKind "Deployment") (has "ReadWriteMany" .Values.persistence.accessModes))) }}
+
+WARNING: thread_capture is enabled ({{ if dig "notify" "slack" "thread_capture" false .Values.config }}notify.slack.thread_capture{{ end }}{{ if and (dig "notify" "slack" "thread_capture" false .Values.config) (dig "notify" "matrix" "thread_capture" false .Values.config) }} + {{ end }}{{ if dig "notify" "matrix" "thread_capture" false .Values.config }}notify.matrix.thread_capture{{ end }}), but this
+deployment shape does not durably persist the thread registry that maps a live
+chat thread to its investigation. The registry is held by the leader — Slack
+replies arrive on the leader-forwarded POST /slack/events, Matrix replies on the
+leader's outbound /sync long-poll — so a pod restart, upgrade, or leader
+failover empties it: a human replying `@fulcrum note: ...` to a thread delivered
+before that is told Fulcrum has no context for it, and the knowledge is lost
+right where this feature exists to capture it. Both transports require
+outcome.ledger_path at config load for exactly this durability, and that check
+cannot see the volume underneath it — this warning is the half Validate cannot
+make.
+Set persistence.enabled=true, workloadKind=Deployment and a ReadWriteMany
+accessMode so every replica shares the same registry across a failover — a
+StatefulSet + ReadWriteOnce volume still gives each replica its OWN copy and
+does not protect a failover onto a different replica.
+{{- end }}

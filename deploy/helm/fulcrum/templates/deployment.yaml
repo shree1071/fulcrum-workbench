@@ -1,0 +1,17 @@
+{{- if ne .Values.workloadKind "StatefulSet" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fulcrum.fullname" . }}
+  labels:
+    {{- include "fulcrum.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  strategy:
+    type: {{ .Values.updateStrategy }}
+  selector:
+    matchLabels:
+      {{- include "fulcrum.selectorLabels" . | nindent 6 }}
+  template:
+    {{- include "fulcrum.podTemplate" . | nindent 4 }}
+{{- end }}

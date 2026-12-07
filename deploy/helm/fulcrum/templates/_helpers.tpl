@@ -1,0 +1,260 @@
+{{- define "FULCRUM.name" -}}
+{{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- define "FULCRUM.fullname" -}}
+{{- if .Values.fullnameOverride -}}
+{{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- $name := default .Chart.Name .Values.nameOverride -}}
+{{- if contains $name .Release.Name -}}
+{{- .Release.Name | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "FULCRUM.labels" -}}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
+{{ include "FULCRUM.selectorLabels" . }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end -}}
+
+{{- define "FULCRUM.selectorLabels" -}}
+app.kubernetes.io/name: {{ include "FULCRUM.name" . }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}
+
+{{- define "FULCRUM.serviceAccountName" -}}
+{{- if .Values.serviceAccount.create -}}
+{{- default (include "FULCRUM.fullname" .) .Values.serviceAccount.name -}}
+{{- else -}}
+{{- default "default" .Values.serviceAccount.name -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The pod template (metadata + spec), shared verbatim between deployment.yaml and
+statefulset.yaml so the two workload kinds never drift. Takes the root context (`.`)
+directly. When workloadKind is StatefulSet with persistence enabled, the "catalog"
+volume is provided by volumeClaimTemplates instead of a `persistentVolumeClaim` volume
+entry here — the mount by name is identical either way.
+*/}}
+{{- define "FULCRUM.podTemplate" -}}
+{{- $usesVolumeClaimTemplates := and (eq .Values.workloadKind "StatefulSet") .Values.persistence.enabled -}}
+{{- /*
+  The knowledge commons gets its own writable checkout. The mount path is READ FROM
+  config.catalog.commons.dir rather than duplicated as a chart value: a second knob
+  would be free to drift from the one the agent actually reads, and the failure mode
+  of that drift is silent — an empty commons root indexes as zero entries and looks
+  exactly like "no commons configured".
+
+  url is what enables the feature (matching armCommons, which no-ops without it), so
+  a dir set without a url renders nothing here and the agent's own validation is what
+  reports it. A url WITHOUT a dir cannot be defaulted safely — it would have to guess
+  a path, and guessing catalog.mountPath would let an upstream sync overwrite the
+  operator's own catalog — so fail rendering with the fix named.
+
+  The two roots are checked for CONTAINMENT, not just equality: the loader walks
+  recursively, so a commons root nested under the catalog is indexed twice — once
+  as shared, once as the operator's own, unmarked and competing in the tie-break.
+  The agent validates this too; failing at render keeps a bad values file from
+  ever reaching a cluster.
+*/ -}}
+{{- $commons := (.Values.config.catalog | default dict).commons | default dict -}}
+{{- $commonsDir := "" -}}
+{{- if $commons.url -}}
+{{-   $commonsDir = $commons.dir | default "" -}}
+{{-   if not $commonsDir -}}
+{{-     fail "config.catalog.commons.url is set but config.catalog.commons.dir is empty — set it to a path OUTSIDE config.catalog.dir (e.g. /var/lib/FULCRUM/commons); the two roots must not share a directory" -}}
+{{-   end -}}
+{{-   $catalogDir := clean (.Values.config.catalog.dir | default "") -}}
+{{-   $commonsClean := clean $commonsDir -}}
+{{-   if eq $commonsClean $catalogDir -}}
+{{-     fail "config.catalog.commons.dir must differ from config.catalog.dir — sharing one root lets an upstream commons sync overwrite the catalog you curate into" -}}
+{{-   end -}}
+{{-   if or (hasPrefix (printf "%s/" $catalogDir) $commonsClean) (hasPrefix (printf "%s/" $commonsClean) $catalogDir) -}}
+{{-     fail (printf "config.catalog.commons.dir (%s) and config.catalog.dir (%s) must not contain one another — the loader walks recursively, so a nested root is indexed twice" $commonsClean $catalogDir) -}}
+{{-   end -}}
+{{- end -}}
+metadata:
+  annotations:
+    checksum/config: {{ include (print .Template.BasePath "/configmap.yaml") . | sha256sum }}
+    {{- with .Values.podAnnotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  labels:
+    {{- include "FULCRUM.selectorLabels" . | nindent 4 }}
+spec:
+  # Give the leader time to gracefully drain its in-flight investigation on
+  # SIGTERM (record the outcome + deliver) before SIGKILL — must exceed the
+  # agent's internal drain grace (25s). Raise both for longer investigations.
+  terminationGracePeriodSeconds: 40
+  serviceAccountName: {{ include "FULCRUM.serviceAccountName" . }}
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  securityContext:
+    {{- toYaml .Values.podSecurityContext | nindent 4 }}
+  containers:
+    - name: FULCRUM
+      image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      args:
+        - serve
+        - --config
+        - /etc/FULCRUM/FULCRUM.yaml
+        - --addr
+        - ":{{ .Values.service.port }}"
+      ports:
+        - name: http
+          containerPort: {{ .Values.service.port }}
+      {{- with .Values.envFrom }}
+      envFrom:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      env:
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        # The GCP cloud provider renders its Workload Identity binding command (the
+        # `gcloud … add-iam-policy-binding … --member=principal://…` fix for a denied
+        # preflight read) from its own principal: namespace + ServiceAccount name.
+        # Namespace already comes from POD_NAMESPACE above; spec.serviceAccountName is
+        # a downward-API field, so this needs no extra RBAC. Without it, the printed
+        # command falls back to a <serviceaccount> placeholder the operator has to fill
+        # in by hand — exactly where a wrong name gets pasted into a live IAM binding.
+        - name: POD_SERVICE_ACCOUNT
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.serviceAccountName
+        # Routable leader identity (#264): the agent encodes this IP into the
+        # leader-election Lease identity (<podName>_<podIP>) so a NON-leader
+        # replica can proxy incoming work (webhooks, Slack interactions, action
+        # control) straight to the leader. Without it the identity degrades to
+        # name-only and followers answer 503 instead of forwarding.
+        - name: POD_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+        {{- with .Values.env }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- /* nil-safe: tolerate a values override that nulls `probes` or a sub-map */}}
+      {{- $probes := .Values.probes | default dict }}
+      {{- $startup := $probes.startup | default dict }}
+      {{- $liveness := $probes.liveness | default dict }}
+      {{- $readiness := $probes.readiness | default dict }}
+      {{- if $startup.enabled }}
+      # startupProbe owns the cold-start window (catalog clone + index warm-up).
+      # It targets /healthz (process-alive), NOT /readyz: a slow first catalog
+      # sync must delay readiness, never get the pod killed. While it runs,
+      # liveness + readiness are suppressed, so warm-up emits no premature
+      # Unhealthy events.
+      startupProbe:
+        httpGet:
+          path: /healthz
+          port: http
+        periodSeconds: {{ $startup.periodSeconds | default 2 }}
+        failureThreshold: {{ $startup.failureThreshold | default 30 }}
+        timeoutSeconds: {{ $startup.timeoutSeconds | default 2 }}
+      {{- end }}
+      livenessProbe:
+        # Liveness is NOT loosened — a genuine process hang still trips it.
+        httpGet:
+          path: /healthz
+          port: http
+        periodSeconds: {{ $liveness.periodSeconds | default 10 }}
+        failureThreshold: {{ $liveness.failureThreshold | default 3 }}
+        timeoutSeconds: {{ $liveness.timeoutSeconds | default 2 }}
+      readinessProbe:
+        # /readyz is gated by catalog warmth only — NOT leadership (#264), so
+        # every warm replica is Ready and `helm upgrade --wait` / Flux kstatus
+        # succeeds with replicaCount>1. A non-leader replica that receives a
+        # webhook proxies it to the leader. The startupProbe covers the cold
+        # window, so no initialDelaySeconds here.
+        httpGet:
+          path: /readyz
+          port: http
+        periodSeconds: {{ $readiness.periodSeconds | default 5 }}
+        failureThreshold: {{ $readiness.failureThreshold | default 3 }}
+        timeoutSeconds: {{ $readiness.timeoutSeconds | default 2 }}
+      resources:
+        {{- toYaml .Values.resources | nindent 8 }}
+      securityContext:
+        {{- toYaml .Values.securityContext | nindent 8 }}
+      volumeMounts:
+        - name: config
+          mountPath: /etc/FULCRUM
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+        {{- if .Values.catalog.configMap }}
+        - name: catalog
+          mountPath: {{ .Values.catalog.mountPath }}
+          readOnly: true
+        {{- else if or .Values.catalog.gitSync .Values.persistence.enabled }}
+        - name: catalog
+          mountPath: {{ .Values.catalog.mountPath }}
+        {{- end }}
+        {{- if $commonsDir }}
+        - name: commons
+          mountPath: {{ $commonsDir }}
+        {{- end }}
+        {{- with .Values.extraVolumeMounts }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+  volumes:
+    - name: config
+      configMap:
+        name: {{ include "FULCRUM.fullname" . }}-config
+    - name: tmp
+      emptyDir: {}
+    {{- if .Values.catalog.configMap }}
+    - name: catalog
+      configMap:
+        name: {{ .Values.catalog.configMap }}
+    {{- else if $usesVolumeClaimTemplates }}
+    {{- /* volumeClaimTemplates (statefulset.yaml) provides the "catalog" volume — no entry here. */}}
+    {{- else if or .Values.catalog.gitSync .Values.persistence.enabled }}
+    - name: catalog
+      {{- if .Values.persistence.enabled }}
+      persistentVolumeClaim:
+        claimName: {{ .Values.persistence.existingClaim | default (printf "%s-data" (include "FULCRUM.fullname" .)) }}
+      {{- else }}
+      emptyDir: {}
+      {{- end }}
+    {{- end }}
+    {{- if $commonsDir }}
+    # Deliberately an emptyDir, never a PVC: the commons is a read-only mirror of an
+    # upstream repo, re-cloned on startup and re-synced on its own (much longer)
+    # interval. Nothing here is authored locally, so there is nothing to lose on
+    # restart — and keeping it off the persisted data path means an upstream sync can
+    # never dirty the volume the outcome ledger and audit log live on.
+    - name: commons
+      emptyDir: {}
+    {{- end }}
+    {{- with .Values.extraVolumes }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with .Values.nodeSelector }}
+  nodeSelector:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.affinity }}
+  affinity:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.tolerations }}
+  tolerations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end -}}

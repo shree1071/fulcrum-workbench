@@ -1,0 +1,16 @@
+apiVersion: v2
+name: fulcrum
+description: Fulcrum — the self-improving, GitOps-native SRE agent (in-cluster agent).
+type: application
+version: 0.20.0
+appVersion: 0.20.0
+home: https://github.com/shree1071/fulcrum
+sources:
+  - https://github.com/shree1071/fulcrum
+keywords:
+  - sre
+  - gitops
+  - incident-response
+  - kubernetes
+maintainers:
+  - name: shree1071

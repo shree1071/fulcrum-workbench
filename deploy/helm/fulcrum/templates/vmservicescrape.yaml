@@ -1,0 +1,20 @@
+{{- if .Values.vmServiceScrape.enabled }}
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: {{ include "fulcrum.fullname" . }}
+  labels:
+    {{- include "fulcrum.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "fulcrum.selectorLabels" . | nindent 6 }}
+      # Scope to the metrics Service only. The StatefulSet's headless governing
+      # Service carries the same selectorLabels, so without this discriminator the
+      # scrape matches both Services and every pod is scraped twice (doubled counters).
+      app.kubernetes.io/component: server
+  endpoints:
+    - port: http
+      path: {{ .Values.vmServiceScrape.path | default "/metrics" }}
+      interval: {{ .Values.vmServiceScrape.interval | default "30s" }}
+{{- end }}
