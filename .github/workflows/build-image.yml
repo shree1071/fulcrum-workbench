@@ -1,0 +1,167 @@
+name: Build Image
+
+# Validation-only image workflow. GoReleaser (release-binaries.yml) owns the
+# release/multi-arch image on v* tags — this workflow deliberately does NOT trigger
+# on tags, to avoid double-building the release image. Here we only:
+#   - PR  -> build the image single-arch (amd64), do NOT push, gate on a Trivy fs scan.
+#   - push to main -> build + push a rolling :main amd64 image, then Trivy image scan.
+# Single-arch amd64 is sufficient for validation: the target clusters run amd64 and
+# arm64-under-QEMU dominated CI time (~10x slower Go compile). The release image is
+# multi-arch via GoReleaser.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '**.go'
+      - 'go.mod'
+      - 'go.sum'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - '.github/workflows/build-image.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - '**.go'
+      - 'go.mod'
+      - 'go.sum'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - '.github/workflows/build-image.yml'
+  workflow_dispatch:
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository_owner }}/fulcrum
+
+# Serialize builds per ref so concurrent pushes can't race on the mutable :main
+# tag (last-to-finish wins, which silently published a stale image). PR builds are
+# superseded — cancel the in-flight one; the main push runs to completion.
+concurrency:
+  group: build-image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build and validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Push the rolling :main image (only used on main pushes; harmless on PRs).
+      packages: write
+      # Upload the Trivy SARIF to the GitHub Security tab (main pushes only).
+      security-events: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Compute the lowercase :main reference once. ghcr/OCI refs must be lowercase,
+      # but github.repository_owner can contain uppercase (e.g. "shree1071").
+      - name: Compute image ref
+        id: ref
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+        # Also stamp a meaningful version for the rolling :main image. Without a
+        # VERSION build-arg the Dockerfile defaults to "dev" (so fulcrum_build_info and
+        # the dashboard's version panel just read "dev"); main-<short-sha> ties a running
+        # replica back to its exact commit.
+        run: |
+          echo "image=${IMAGE,,}:main" >> "$GITHUB_OUTPUT"
+          echo "version=main-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      # PR: build single-arch amd64 without pushing — keep it fast. The in-image Go
+      # compile (multi-stage Dockerfile) on amd64 is fine here; the Trivy fs scan
+      # below is the actual merge gate.
+      - name: Build (PR, no push)
+        if: github.event_name == 'pull_request'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ./Dockerfile
+          build-args: |
+            VERSION=${{ steps.ref.outputs.version }}
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: ${{ steps.ref.outputs.image }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # main push: build + push the rolling :main amd64 image.
+      - name: Build and push (:main)
+        id: build
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ./Dockerfile
+          build-args: |
+            VERSION=${{ steps.ref.outputs.version }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.ref.outputs.image }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # PR gate: the image isn't pushed on pull_request, so scan the filesystem
+      # (Go module graph + Dockerfile/config) and FAIL the job on HIGH/CRITICAL so a
+      # vulnerable dependency or misconfig can't merge.
+      - name: Trivy filesystem scan (PR gate)
+        if: github.event_name == 'pull_request'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          format: 'table'
+          severity: 'HIGH,CRITICAL'
+          ignore-unfixed: true
+          exit-code: '1'
+
+      # main push: scan the pushed image and report findings to the Security tab.
+      - name: Trivy image scan
+        if: github.event_name != 'pull_request'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.ref.outputs.image }}
+          format: 'sarif'
+          output: 'trivy-results.sarif'
+          severity: 'HIGH,CRITICAL'
+          ignore-unfixed: true
+
+      - name: Upload Trivy results to GitHub Security
+        if: github.event_name != 'pull_request'
+        uses: github/codeql-action/upload-sarif@1c5b675653bb5c22dbe9b12b556ec555138e09fd # v4.38.1
+        with:
+          sarif_file: 'trivy-results.sarif'
+          category: 'trivy-fulcrum'
+
+      - name: Build summary
+        if: always()
+        run: |
+          {
+            echo "## Fulcrum Image Build (validation)"
+            echo ""
+            echo "**Trigger**: ${{ github.event_name }}"
+            echo "**Commit**: \`${{ github.sha }}\`"
+            echo "**Platforms**: linux/amd64"
+            echo ""
+            if [[ "${{ github.event_name }}" != "pull_request" ]]; then
+              echo "**Pushed**: \`${{ steps.ref.outputs.image }}\`"
+              echo "**Digest**: \`${{ steps.build.outputs.digest }}\`"
+              echo "**Security scan**: Trivy image (HIGH, CRITICAL) -> Security tab"
+            else
+              echo "_PR build - image built single-arch for validation, not pushed. Trivy fs scan gates the merge._"
+            fi
+            echo ""
+            echo "_The release/multi-arch image is built and signed by GoReleaser on v* tags._"
+          } >> "$GITHUB_STEP_SUMMARY"

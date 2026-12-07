@@ -1,0 +1,7 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/shree1071/fulcrum/security/advisories/new
+    about: >-
+      Found a security issue? Report it privately via GitHub security advisories —
+      please do NOT open a public issue for vulnerabilities.
