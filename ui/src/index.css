@@ -1,0 +1,283 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    --linear-primary: #5e6ad2;
+    --linear-primary-hover: #828fff;
+    --linear-primary-focus: #5e69d1;
+    --linear-ink: #f7f8f8;
+    --linear-ink-muted: #d0d6e0;
+    --linear-ink-subtle: #8a8f98;
+    --linear-ink-tertiary: #62666d;
+    --linear-canvas: #010102;
+    --linear-surface-1: #0f1011;
+    --linear-surface-2: #141516;
+    --linear-surface-3: #18191a;
+    --linear-surface-4: #191a1b;
+    --linear-hairline: #23252a;
+    --linear-hairline-strong: #34343a;
+    --linear-hairline-tertiary: #3e3e44;
+    --linear-success: #27a644;
+  }
+
+  body {
+    background-color: var(--linear-canvas);
+    color: var(--linear-ink);
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    letter-spacing: -0.005em;
+  }
+
+  code, pre, .font-mono {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+}
+
+.linear-panel {
+  background-color: var(--linear-surface-1);
+  border: 1px solid var(--linear-hairline);
+  border-radius: 12px;
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.04);
+}
+
+.linear-panel-lg {
+  background-color: var(--linear-surface-1);
+  border: 1px solid var(--linear-hairline);
+  border-radius: 16px;
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.05);
+}
+
+.linear-inset {
+  background-color: var(--linear-surface-2);
+  border: 1px solid var(--linear-hairline);
+  border-radius: 8px;
+}
+
+.linear-btn-primary {
+  background-color: var(--linear-primary);
+  color: #ffffff;
+  border-radius: 8px;
+  font-weight: 500;
+  transition: background-color 150ms ease;
+}
+
+.linear-btn-primary:hover:not(:disabled) {
+  background-color: var(--linear-primary-hover);
+}
+
+.linear-btn-secondary {
+  background-color: var(--linear-surface-1);
+  color: var(--linear-ink);
+  border: 1px solid var(--linear-hairline);
+  border-radius: 8px;
+  font-weight: 500;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.linear-btn-secondary:hover:not(:disabled) {
+  background-color: var(--linear-surface-2);
+  border-color: var(--linear-hairline-strong);
+}
+
+@keyframes spinSlow {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes spinReverse {
+  from { transform: rotate(360deg); }
+  to { transform: rotate(0deg); }
+}
+
+@keyframes dashFlow {
+  from { stroke-dashoffset: 40; }
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes marqueeLeft {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(-50%); }
+}
+
+@keyframes marqueeRight {
+  0% { transform: translateX(-50%); }
+  100% { transform: translateX(0); }
+}
+
+.animate-spin-slow {
+  transform-origin: center;
+  animation: spinSlow 36s linear infinite;
+}
+
+.animate-spin-reverse {
+  transform-origin: center;
+  animation: spinReverse 24s linear infinite;
+}
+
+.animate-dash-flow {
+  animation: dashFlow 2.2s linear infinite;
+}
+
+.marquee-mask {
+  mask-image: linear-gradient(to right, transparent 0%, black 8%, black 92%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, black 8%, black 92%, transparent 100%);
+}
+
+.animate-marquee-left {
+  display: flex;
+  width: max-content;
+  animation: marqueeLeft 38s linear infinite;
+}
+
+.animate-marquee-right {
+  display: flex;
+  width: max-content;
+  animation: marqueeRight 44s linear infinite;
+}
+
+.marquee-group:hover .animate-marquee-left,
+.marquee-group:hover .animate-marquee-right {
+  animation-play-state: paused;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: #010102;
+}
+::-webkit-scrollbar-thumb {
+  background: #23252a;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #34343a;
+}
+
+/* ---- Hero Lory droplets: water-like pixel release ----
+   Hovering sheds pixels from Lory's body. Each droplet rises with a wobbling
+   sway (like a water bead climbing), reaches its apex, then falls straight down
+   with a lateral drift set by where the mouse was when it spawned (--sway,
+   computed from the mouse's x across the stage). JS manages spawn/removal;
+   CSS owns the motion. Reduced motion: droplets are hidden entirely. */
+.lory-droplet {
+  position: absolute;
+  z-index: 10;
+  border-radius: 1px;
+  opacity: 0;
+  pointer-events: none;
+  animation: loryDroplet 2.4s ease-in forwards;
+}
+
+@keyframes loryDroplet {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0) scale(0.5);
+  }
+  10% {
+    opacity: 1;
+    transform: translate(calc(var(--sway, 0px) * 0.25), calc(var(--rise, -80px) * 0.45)) scale(1.05);
+  }
+  22% {
+    transform: translate(calc(var(--sway, 0px) * -0.2), calc(var(--rise, -80px) * 0.7)) scale(1);
+  }
+  45% {
+    opacity: 1;
+    transform: translate(calc(var(--sway, 0px) * 0.35), var(--rise, -80px)) scale(1);
+  }
+  75% {
+    opacity: 0.85;
+    transform: translate(calc(var(--sway, 0px) * 1), calc(var(--rise, -80px) * 0.35)) scale(0.9);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(var(--sway, 0px) * 1.3), 40px) scale(0.5);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lory-droplet {
+    display: none;
+  }
+}
+
+/* ---- Chat markdown (model answers) ---- */
+.md {
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--linear-ink);
+  overflow-wrap: anywhere;
+}
+.md p { margin: 0 0 10px; }
+.md p:last-child { margin-bottom: 0; }
+.md-h1, .md-h2, .md-h3, .md-h4 {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  margin: 16px 0 8px;
+  line-height: 1.3;
+}
+.md-h1 { font-size: 18px; }
+.md-h2 { font-size: 16px; }
+.md-h3 { font-size: 14px; }
+.md-h4 { font-size: 13px; }
+.md-h1:first-child, .md-h2:first-child, .md-h3:first-child { margin-top: 0; }
+.md-ul, .md-ol { margin: 0 0 10px; padding-left: 20px; }
+.md-ul { list-style: disc; }
+.md-ol { list-style: decimal; }
+.md-ul li, .md-ol li { margin-bottom: 4px; }
+.md-code {
+  background: var(--linear-surface-3);
+  border: 1px solid var(--linear-hairline);
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 12px;
+  color: var(--linear-ink-muted);
+}
+.md-pre {
+  background: #040407;
+  border: 1px solid var(--linear-hairline);
+  border-radius: 8px;
+  padding: 12px 14px;
+  overflow-x: auto;
+  margin: 0 0 10px;
+}
+.md-pre code {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--linear-ink-muted);
+  white-space: pre;
+}
+.md-quote {
+  border-left: 2px solid var(--linear-primary);
+  padding-left: 12px;
+  color: var(--linear-ink-subtle);
+  margin: 0 0 10px;
+}
+.md-link {
+  color: var(--linear-primary-hover);
+  text-decoration: none;
+}
+.md-link:hover { text-decoration: underline; }
+.md-hr {
+  border: none;
+  border-top: 1px solid var(--linear-hairline);
+  margin: 14px 0;
+}
+.md-table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0 0 10px;
+  font-size: 12px;
+}
+.md-table th, .md-table td {
+  border: 1px solid var(--linear-hairline);
+  padding: 6px 10px;
+  text-align: left;
+}
+.md-table th {
+  background: var(--linear-surface-2);
+  font-weight: 600;
+}
