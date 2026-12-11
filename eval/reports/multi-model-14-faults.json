@@ -1,0 +1,422 @@
+[
+    {
+        "model":  "gemini-2.5-flash",
+        "total":  14,
+        "passed":  13,
+        "accuracy_pct":  92.9,
+        "grounding_pct":  100,
+        "avg_resolve_ms":  1836,
+        "total_wall_ms":  25698,
+        "total_tokens":  8949,
+        "cost_usd":  0.00328,
+        "retries":  2,
+        "scenarios":  [
+                          {
+                              "id":  "gitops-bad-image-tag",
+                              "pass":  true,
+                              "ms":  6487,
+                              "tokens":  763,
+                              "evidence_count":  3,
+                              "matched_keywords":  "3/3",
+                              "error":  "The remote server returned an error: (503) Server Unavailable."
+                          },
+                          {
+                              "id":  "harbor-chart-bump",
+                              "pass":  true,
+                              "ms":  1163,
+                              "tokens":  666,
+                              "evidence_count":  4,
+                              "matched_keywords":  "3/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "gitops-config-env-typo",
+                              "pass":  true,
+                              "ms":  1428,
+                              "tokens":  682,
+                              "evidence_count":  4,
+                              "matched_keywords":  "3/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "gitops-alert-rule-defect",
+                              "pass":  true,
+                              "ms":  832,
+                              "tokens":  590,
+                              "evidence_count":  5,
+                              "matched_keywords":  "3/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "network-policy-drop",
+                              "pass":  true,
+                              "ms":  1181,
+                              "tokens":  593,
+                              "evidence_count":  4,
+                              "matched_keywords":  "3/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "dns-resolution-failure",
+                              "pass":  true,
+                              "ms":  1101,
+                              "tokens":  625,
+                              "evidence_count":  4,
+                              "matched_keywords":  "2/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "saturation-oom-kill",
+                              "pass":  true,
+                              "ms":  1103,
+                              "tokens":  495,
+                              "evidence_count":  4,
+                              "matched_keywords":  "2/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "cpu-throttling-latency",
+                              "pass":  true,
+                              "ms":  993,
+                              "tokens":  633,
+                              "evidence_count":  4,
+                              "matched_keywords":  "3/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "pvc-storage-quota",
+                              "pass":  true,
+                              "ms":  1213,
+                              "tokens":  647,
+                              "evidence_count":  4,
+                              "matched_keywords":  "3/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "harbor-valkey-dependency-down",
+                              "pass":  false,
+                              "ms":  1024,
+                              "tokens":  690,
+                              "evidence_count":  5,
+                              "matched_keywords":  "1/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "missing-telemetry-logs-down",
+                              "pass":  true,
+                              "ms":  6176,
+                              "tokens":  659,
+                              "evidence_count":  5,
+                              "matched_keywords":  "3/3",
+                              "error":  "The remote server returned an error: (503) Server Unavailable."
+                          },
+                          {
+                              "id":  "gemini-429-rate-limit-recovery",
+                              "pass":  true,
+                              "ms":  892,
+                              "tokens":  591,
+                              "evidence_count":  3,
+                              "matched_keywords":  "3/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "online-boutique-payment-pod-kill",
+                              "pass":  true,
+                              "ms":  1204,
+                              "tokens":  679,
+                              "evidence_count":  7,
+                              "matched_keywords":  "4/4",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "online-boutique-checkout-network-delay",
+                              "pass":  true,
+                              "ms":  901,
+                              "tokens":  636,
+                              "evidence_count":  4,
+                              "matched_keywords":  "4/4",
+                              "error":  ""
+                          }
+                      ]
+    },
+    {
+        "model":  "gemini-3-flash-preview",
+        "total":  14,
+        "passed":  14,
+        "accuracy_pct":  100,
+        "grounding_pct":  100,
+        "avg_resolve_ms":  4483,
+        "total_wall_ms":  62760,
+        "total_tokens":  16729,
+        "cost_usd":  0.003,
+        "retries":  0,
+        "scenarios":  [
+                          {
+                              "id":  "gitops-bad-image-tag",
+                              "pass":  true,
+                              "ms":  4941,
+                              "tokens":  1174,
+                              "evidence_count":  4,
+                              "matched_keywords":  "3/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "harbor-chart-bump",
+                              "pass":  true,
+                              "ms":  5171,
+                              "tokens":  1340,
+                              "evidence_count":  5,
+                              "matched_keywords":  "2/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "gitops-config-env-typo",
+                              "pass":  true,
+                              "ms":  3840,
+                              "tokens":  1150,
+                              "evidence_count":  5,
+                              "matched_keywords":  "3/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "gitops-alert-rule-defect",
+                              "pass":  true,
+                              "ms":  4053,
+                              "tokens":  1133,
+                              "evidence_count":  3,
+                              "matched_keywords":  "3/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "network-policy-drop",
+                              "pass":  true,
+                              "ms":  3699,
+                              "tokens":  1013,
+                              "evidence_count":  3,
+                              "matched_keywords":  "3/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "dns-resolution-failure",
+                              "pass":  true,
+                              "ms":  3966,
+                              "tokens":  1076,
+                              "evidence_count":  4,
+                              "matched_keywords":  "2/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "saturation-oom-kill",
+                              "pass":  true,
+                              "ms":  5579,
+                              "tokens":  1245,
+                              "evidence_count":  3,
+                              "matched_keywords":  "2/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "cpu-throttling-latency",
+                              "pass":  true,
+                              "ms":  4275,
+                              "tokens":  1288,
+                              "evidence_count":  5,
+                              "matched_keywords":  "3/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "pvc-storage-quota",
+                              "pass":  true,
+                              "ms":  4009,
+                              "tokens":  1175,
+                              "evidence_count":  5,
+                              "matched_keywords":  "3/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "harbor-valkey-dependency-down",
+                              "pass":  true,
+                              "ms":  5486,
+                              "tokens":  1367,
+                              "evidence_count":  4,
+                              "matched_keywords":  "2/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "missing-telemetry-logs-down",
+                              "pass":  true,
+                              "ms":  4082,
+                              "tokens":  1169,
+                              "evidence_count":  4,
+                              "matched_keywords":  "3/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "gemini-429-rate-limit-recovery",
+                              "pass":  true,
+                              "ms":  3698,
+                              "tokens":  1109,
+                              "evidence_count":  3,
+                              "matched_keywords":  "3/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "online-boutique-payment-pod-kill",
+                              "pass":  true,
+                              "ms":  5711,
+                              "tokens":  1290,
+                              "evidence_count":  6,
+                              "matched_keywords":  "4/4",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "online-boutique-checkout-network-delay",
+                              "pass":  true,
+                              "ms":  4250,
+                              "tokens":  1200,
+                              "evidence_count":  4,
+                              "matched_keywords":  "4/4",
+                              "error":  ""
+                          }
+                      ]
+    },
+    {
+        "model":  "gemini-3.1-flash-lite-preview",
+        "total":  14,
+        "passed":  12,
+        "accuracy_pct":  85.7,
+        "grounding_pct":  92.9,
+        "avg_resolve_ms":  6137,
+        "total_wall_ms":  85913,
+        "total_tokens":  7667,
+        "cost_usd":  0.00263,
+        "retries":  0,
+        "scenarios":  [
+                          {
+                              "id":  "gitops-bad-image-tag",
+                              "pass":  true,
+                              "ms":  1453,
+                              "tokens":  641,
+                              "evidence_count":  3,
+                              "matched_keywords":  "3/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "harbor-chart-bump",
+                              "pass":  true,
+                              "ms":  9267,
+                              "tokens":  660,
+                              "evidence_count":  4,
+                              "matched_keywords":  "3/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "gitops-config-env-typo",
+                              "pass":  true,
+                              "ms":  9483,
+                              "tokens":  601,
+                              "evidence_count":  3,
+                              "matched_keywords":  "3/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "gitops-alert-rule-defect",
+                              "pass":  true,
+                              "ms":  4334,
+                              "tokens":  517,
+                              "evidence_count":  2,
+                              "matched_keywords":  "2/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "network-policy-drop",
+                              "pass":  false,
+                              "ms":  25509,
+                              "tokens":  0,
+                              "evidence_count":  0,
+                              "matched_keywords":  "0/3",
+                              "error":  "The operation has timed out"
+                          },
+                          {
+                              "id":  "dns-resolution-failure",
+                              "pass":  true,
+                              "ms":  3131,
+                              "tokens":  588,
+                              "evidence_count":  4,
+                              "matched_keywords":  "2/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "saturation-oom-kill",
+                              "pass":  true,
+                              "ms":  2037,
+                              "tokens":  456,
+                              "evidence_count":  3,
+                              "matched_keywords":  "3/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "cpu-throttling-latency",
+                              "pass":  true,
+                              "ms":  5809,
+                              "tokens":  589,
+                              "evidence_count":  4,
+                              "matched_keywords":  "2/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "pvc-storage-quota",
+                              "pass":  true,
+                              "ms":  5026,
+                              "tokens":  593,
+                              "evidence_count":  3,
+                              "matched_keywords":  "3/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "harbor-valkey-dependency-down",
+                              "pass":  false,
+                              "ms":  3232,
+                              "tokens":  612,
+                              "evidence_count":  4,
+                              "matched_keywords":  "1/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "missing-telemetry-logs-down",
+                              "pass":  true,
+                              "ms":  1355,
+                              "tokens":  603,
+                              "evidence_count":  3,
+                              "matched_keywords":  "3/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "gemini-429-rate-limit-recovery",
+                              "pass":  true,
+                              "ms":  6391,
+                              "tokens":  538,
+                              "evidence_count":  3,
+                              "matched_keywords":  "3/3",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "online-boutique-payment-pod-kill",
+                              "pass":  true,
+                              "ms":  3670,
+                              "tokens":  647,
+                              "evidence_count":  4,
+                              "matched_keywords":  "4/4",
+                              "error":  ""
+                          },
+                          {
+                              "id":  "online-boutique-checkout-network-delay",
+                              "pass":  true,
+                              "ms":  5216,
+                              "tokens":  622,
+                              "evidence_count":  4,
+                              "matched_keywords":  "4/4",
+                              "error":  ""
+                          }
+                      ]
+    }
+]
