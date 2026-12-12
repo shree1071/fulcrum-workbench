@@ -1,0 +1,17 @@
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: online-boutique-currency-pod-failure
+  namespace: boutique
+  labels:
+    app.kubernetes.io/part-of: online-boutique
+    chaos.fulcrum.dev/suite: "true"
+spec:
+  action: pod-failure
+  mode: all
+  selector:
+    namespaces:
+      - boutique
+    labelSelectors:
+      app: currencyservice
+  duration: "5m"
