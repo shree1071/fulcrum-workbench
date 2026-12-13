@@ -6,7 +6,7 @@
   "outputDirectory": "ui/dist",
   "rewrites": [
     {
-      "source": "/((?!assets/|logos/|favicon.ico).*)",
+      "source": "/((?!assets/|logos/|favicon.ico|favicon.png).*)",
       "destination": "/index.html"
     }
   ]

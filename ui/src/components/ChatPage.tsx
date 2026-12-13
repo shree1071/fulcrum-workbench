@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, ChevronDown, CircleAlert, CircleCheck, GitBranch, Loader2, Send, Terminal, Trash2 } from 'lucide-react';
+import { ArrowRight, ChevronDown, CircleAlert, CircleCheck, ExternalLink, GitBranch, GitPullRequest, Loader2, Send, Terminal, Trash2 } from 'lucide-react';
 import type { ChatAgentResult, ToolEvent } from '../types';
 import { FulcrumMark } from './FulcrumMark';
 import { Markdown } from './Markdown';
@@ -245,6 +245,25 @@ function AssistantTurn({ turn }: { turn: ChatTurn }) {
           )}
 
           {!pending && !failed && result && <Markdown text={result.answer} />}
+
+          {!pending && !failed && result && (() => {
+            const m = result.answer.match(/https:\/\/github\.com\/[^\s)\]]+\/pull\/\d+/);
+            if (!m) return null;
+            return (
+              <div className="mt-3 flex flex-wrap items-center gap-2 rounded-[8px] border border-[#27a644]/40 bg-[#0d1912] px-3 py-2">
+                <GitPullRequest className="h-3.5 w-3.5 text-[#7ce39c]" />
+                <span className="text-xs text-[#d0d6e0]">GitHub Fix PR Ready:</span>
+                <a
+                  href={m[0]}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 font-mono text-xs text-[#8be9a8] underline"
+                >
+                  {m[0]} <ExternalLink className="h-3 w-3" />
+                </a>
+              </div>
+            );
+          })()}
 
           {steps.length > 0 && (
             <div className="mt-4 border-t border-[#23252a] pt-3">

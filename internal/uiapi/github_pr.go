@@ -52,16 +52,19 @@ func (s *Service) liveGitHubWhatChanged(ctx context.Context) string {
 	if !ok || repo == "" {
 		return ""
 	}
-	commits, err := fx.ListRecentCommitsWithDiff(ctx, repo, 5)
+	commits, err := fx.ListRecentCommitsWithDiff(ctx, repo, 3)
 	if err != nil || len(commits) == 0 {
 		return ""
 	}
 
-	// Register top suspect commit in fulcrum's native GitOps change provenance tracker.
+	// Register top suspect commit in Fulcrum's native GitOps change provenance tracker.
 	top := commits[0]
 	var diffFiles []providers.FileDiff
-	for _, f := range top.Files {
-		diffFiles = append(diffFiles, providers.FileDiff{Path: f.Path, Patch: f.Patch})
+	for i, f := range top.Files {
+		if i >= 8 {
+			break
+		}
+		diffFiles = append(diffFiles, providers.FileDiff{Path: f.Path, Patch: truncateText(f.Patch, 800)})
 	}
 	investigate.RecordObservedGitOpsChange(
 		ctx,
@@ -78,15 +81,26 @@ func (s *Service) liveGitHubWhatChanged(ctx context.Context) string {
 		if len(shortSHA) > 7 {
 			shortSHA = shortSHA[:7]
 		}
-		fmt.Fprintf(&b, "\n[%d] commit %s (%s) by %s — %s\n", i+1, shortSHA, c.HTMLURL, c.Author, strings.TrimSpace(c.Message))
-		for _, f := range c.Files {
+		fmt.Fprintf(&b, "\n[%d] commit %s (%s) by %s — %s\n", i+1, shortSHA, c.HTMLURL, c.Author, strings.SplitN(strings.TrimSpace(c.Message), "\n", 2)[0])
+		if len(c.Files) > 12 {
+			fmt.Fprintf(&b, "  (bulk import / release commit touching %d files; patches omitted)\n", len(c.Files))
+			continue
+		}
+		for fi, f := range c.Files {
+			if fi >= 5 {
+				fmt.Fprintf(&b, "  ... %d more files omitted\n", len(c.Files)-fi)
+				break
+			}
 			fmt.Fprintf(&b, "--- file: %s (%s) ---\n", f.Path, f.Status)
 			if f.Patch != "" {
-				fmt.Fprintf(&b, "%s\n", truncateText(f.Patch, 1400))
+				fmt.Fprintf(&b, "%s\n", truncateText(f.Patch, 900))
 			}
 		}
+		if b.Len() > 3600 {
+			break
+		}
 	}
-	return b.String()
+	return truncateText(b.String(), 4000)
 }
 
 // SendIncidentPRToGitHub inspects recent commits/diffs in the target repo,

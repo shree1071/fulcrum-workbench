@@ -1,4 +1,4 @@
-﻿param(
+param(
     [Parameter(Position=0)]
     [ValidateSet("start","fault","recover","status")]
     [string]$Action = "status"
@@ -34,31 +34,22 @@ switch ($Action) {
     }
 
     "fault" {
-        Write-Host "==> [Step 2] Injecting Chaos Mesh fault into Online Boutique & triggering Gemini RCA + Slack alert..." -ForegroundColor Yellow
-        # Apply real Chaos Mesh PodChaos CRDs (breaks checkout paymentservice + makes storefront show HTTP 500):
+        Write-Host "==> Applying Chaos Mesh fault manifests to namespace 'boutique'..." -ForegroundColor Yellow
         kubectl apply --validate=false -f (Join-Path $PSScriptRoot "deploy\online-boutique-chaos\chaos-mesh\experiments\01-payment-pod-kill.yaml")
         kubectl apply --validate=false -f (Join-Path $PSScriptRoot "deploy\online-boutique-chaos\chaos-mesh\experiments\07-currency-pod-failure.yaml")
         $res = Invoke-RestMethod -Method Post -Uri "$workbench/api/chaos/inject" -ContentType "application/json" -Body '{"fault":"pod-kill","auto_trigger":true}'
-        Write-Host "    Active Chaos CRD: $($res.chaos.active_kind) ($($res.chaos.active_crd)) | Origin: $($res.chaos.origin_service)" -ForegroundColor Red
+        Write-Host "    Chaos Mesh Active: $($res.chaos.active_kind) ($($res.chaos.active_crd)) | Origin: $($res.chaos.origin_service)" -ForegroundColor Red
         if ($res.incident) {
             Write-Host "    Incident Opened: $($res.incident.id) | Alert: $($res.incident.alert_name)" -ForegroundColor Cyan
         }
-        Write-Host "==> Waiting 5s for Chaos Mesh PodChaos to disrupt Boutique pods, then probing ($boutique):"
-        Start-Sleep -Seconds 5
+        Write-Host "==> Probing storefront endpoint ($boutique)..."
+        Start-Sleep -Seconds 8
         try {
             $r = Invoke-WebRequest -UseBasicParsing $boutique -TimeoutSec 5
             Write-Host "    HTTP $($r.StatusCode)"
         } catch {
-            Write-Host "    Storefront FAILED as expected: $($_.Exception.Message)" -ForegroundColor Red
+            Write-Host "    Storefront returning error: $($_.Exception.Message)" -ForegroundColor Red
         }
-        Write-Host ""
-        Write-Host "NEXT LIVE DEMO STEPS:" -ForegroundColor Green
-        Write-Host "  1. Refresh $boutique in browser -> show Online Boutique failing."
-        Write-Host "  2. Open Slack (#C0CRJ6MEQ8K) -> show live outage alert."
-        Write-Host "  3. Open $workbench -> Incidents -> show Live Service Map & Heatmap red."
-        Write-Host "  4. Scroll to Fulcrum Incident Copilot -> Bot asks 'Would you like me to write the fix & PR?'"
-        Write-Host "  5. Type 'yes' (or click 'Yes — Write Fix & Open PR') -> click PR link -> click 'Approve & Merge PR'."
-        Write-Host "  6. Watch Online Boutique ($boutique) & Live Service Map turn green again!"
     }
 
     "recover" {

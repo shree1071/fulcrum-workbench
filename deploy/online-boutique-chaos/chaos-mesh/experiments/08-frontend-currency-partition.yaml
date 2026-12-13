@@ -1,0 +1,25 @@
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: online-boutique-frontend-currency-partition
+  namespace: boutique
+  labels:
+    app.kubernetes.io/part-of: online-boutique
+    chaos.fulcrum.dev/suite: "true"
+spec:
+  action: partition
+  mode: all
+  selector:
+    namespaces:
+      - boutique
+    labelSelectors:
+      app: frontend
+  direction: both
+  target:
+    mode: all
+    selector:
+      namespaces:
+        - boutique
+      labelSelectors:
+        app: currencyservice
+  duration: "5m"

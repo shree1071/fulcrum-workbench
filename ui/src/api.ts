@@ -172,6 +172,7 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({ actor }),
       },
+      () => cloudFallback.sendIncidentPR(incidentId, actor),
     ).then(normalizeIncident),
 
   mergePR: (prNumber: number, reviewer = 'oncall-sre') =>
@@ -243,10 +244,14 @@ export const api = {
       body: JSON.stringify({ server_id, tool, enabled }),
     }),
   chatAgent: (body: { message: string; namespace?: string; workload?: string; provider?: string; mode?: string }) =>
-    request<ChatAgentResult>('/api/chat', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
+    request<ChatAgentResult>(
+      '/api/chat',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+      () => cloudFallback.chatAgent(body),
+    ),
   callMCPTool: (server_id: string, tool: string, args: unknown) =>
     request<MCPCallResult>(
       '/api/mcp/call',
@@ -260,26 +265,38 @@ export const api = {
     request<EvalCompareReport>('/api/eval/compare', { method: 'POST', body: '{}' }, cloudFallback.runEvalCompare),
   getEvalReport: () =>
     request<{ report: EvalCompareReport | null }>('/api/eval/report', undefined, cloudFallback.getEvalReport),
-  getTelemetry: () => request<TelemetrySnapshot>('/api/telemetry'),
+  getTelemetry: () => request<TelemetrySnapshot>('/api/telemetry', undefined, cloudFallback.getTelemetry),
   followUpIncident: (id: string, message: string, reviewer = 'oncall-sre') =>
-    request<IncidentRecord>(`/api/incidents/${id}/followup`, {
-      method: 'POST',
-      body: JSON.stringify({ message, reviewer }),
-    }).then(normalizeIncident),
-  getDockerStatus: () => request<DockerEcommerceStatus>('/api/docker/status'),
-  getChaosStatus: () => request<BoutiqueChaosStatus>('/api/chaos/status'),
-  getSlackActivity: () => request<SlackActivitySnapshot>('/api/slack/activity'),
+    request<IncidentRecord>(
+      `/api/incidents/${id}/followup`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ message, reviewer }),
+      },
+      () => cloudFallback.followUpIncident(id, message, reviewer),
+    ).then(normalizeIncident),
+  getDockerStatus: () => request<DockerEcommerceStatus>('/api/docker/status', undefined, cloudFallback.getDockerStatus),
+  getChaosStatus: () => request<BoutiqueChaosStatus>('/api/chaos/status', undefined, cloudFallback.getChaosStatus),
+  getSlackActivity: () => request<SlackActivitySnapshot>('/api/slack/activity', undefined, cloudFallback.getSlackActivity),
   injectDockerFault: (fault: string, auto_trigger = true) =>
-    request<{ status: DockerEcommerceStatus; chaos?: BoutiqueChaosStatus; fault: string; k8s_applied?: boolean; incident?: IncidentRecord }>('/api/docker/fault', {
-      method: 'POST',
-      body: JSON.stringify({ fault, auto_trigger }),
-    }),
+    request<{ status: DockerEcommerceStatus; chaos?: BoutiqueChaosStatus; fault: string; k8s_applied?: boolean; incident?: IncidentRecord }>(
+      '/api/docker/fault',
+      {
+        method: 'POST',
+        body: JSON.stringify({ fault, auto_trigger }),
+      },
+      () => cloudFallback.injectDockerFault(fault, auto_trigger),
+    ),
   injectChaosFault: (fault: string, auto_trigger = true) =>
-    request<{ status: DockerEcommerceStatus; chaos: BoutiqueChaosStatus; fault: string; k8s_applied?: boolean; k8s_detail?: string; incident?: IncidentRecord }>('/api/chaos/inject', {
-      method: 'POST',
-      body: JSON.stringify({ fault, auto_trigger }),
-    }),
-  listRunbooks: () => request<{ runbooks: RunbookEntry[] }>('/api/runbooks'),
+    request<{ status: DockerEcommerceStatus; chaos: BoutiqueChaosStatus; fault: string; k8s_applied?: boolean; k8s_detail?: string; incident?: IncidentRecord }>(
+      '/api/chaos/inject',
+      {
+        method: 'POST',
+        body: JSON.stringify({ fault, auto_trigger }),
+      },
+      () => cloudFallback.injectChaosFault(fault, auto_trigger),
+    ),
+  listRunbooks: () => request<{ runbooks: RunbookEntry[] }>('/api/runbooks', undefined, cloudFallback.listRunbooks),
   addRunbook: (body: {
     title: string;
     service: string;
@@ -288,12 +305,20 @@ export const api = {
     author: string;
     content: string;
   }) =>
-    request<RunbookEntry>('/api/runbooks', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
+    request<RunbookEntry>(
+      '/api/runbooks',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+      () => cloudFallback.addRunbook(body),
+    ),
   deleteRunbook: (id: string) =>
-    request<{ ok: boolean }>(`/api/runbooks/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    }),
+    request<{ ok: boolean }>(
+      `/api/runbooks/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+      },
+      () => cloudFallback.deleteRunbook(id),
+    ),
 };

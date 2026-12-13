@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Activity, AlertTriangle, Boxes, Pause, Play, Search, Terminal, Wifi, WifiOff } from 'lucide-react';
+import { api } from '../api';
 import type { TelemetryEvent, TelemetrySnapshot } from '../types';
 
 interface Props {
@@ -52,9 +53,9 @@ export function TelemetryPage({ onInvestigate }: Props) {
 
   useEffect(() => {
     let active = true;
-    fetch('/api/telemetry')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d: TelemetrySnapshot | null) => {
+    api
+      .getTelemetry()
+      .then((d) => {
         if (active && d) setSnap(d);
       })
       .catch(() => {

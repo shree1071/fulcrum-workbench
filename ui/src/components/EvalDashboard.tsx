@@ -20,7 +20,7 @@ export function EvalDashboard({ report, onRunCompare, running }: Props) {
           </h1>
           <p className="mt-1 text-sm text-[#8a8f98]">
             Compare Fulcrum + Gemini (<code className="text-[#828fff]">what_changed</code> + ReAct tools + adversarial
-            verify) vs. single raw-log Gemini prompt baseline across 12 fault scenarios.
+            verify) vs. single raw-log Gemini prompt baseline across {report?.total_scenarios ?? 14} fault scenarios.
           </p>
         </div>
         <button
@@ -29,7 +29,7 @@ export function EvalDashboard({ report, onRunCompare, running }: Props) {
           className="linear-btn-primary inline-flex items-center gap-2 px-4 py-2 text-xs disabled:opacity-50"
         >
           <Play className="h-3.5 w-3.5" />
-          {running ? 'Running 12 Scenarios…' : 'Run Baseline Comparison'}
+          {running ? 'Running Scenarios…' : 'Run Baseline Comparison'}
         </button>
       </div>
 

@@ -253,11 +253,37 @@ func RecoverDockerEcommerce(ctx context.Context) (string, error) {
 	defaultBoutiqueChaos.mu.Unlock()
 
 	if expDir := findChaosExperimentDir(); expDir != "" {
-		_, _ = runQuickCmd(ctx, 4*time.Second, "kubectl", "delete", "-n", "boutique", "-f", expDir, "--ignore-not-found")
+		_, _ = runQuickCmd(ctx, 4*time.Second, "kubectl", "delete", "-n", "boutique", "-f", expDir, "--ignore-not-found", "--wait=false")
+	}
+	_, _ = runQuickCmd(ctx, 4*time.Second, "kubectl", "delete", "-n", "boutique", "podchaos,networkchaos,stresschaos,httpchaos,dnschaos", "--all", "--ignore-not-found", "--wait=false")
+
+	// Wait for Online Boutique storefront home route (not just /_healthz) so currencyservice/paymentservice are ready.
+	homeClient := &http.Client{Timeout: 3 * time.Second}
+	for i := 0; i < 16; i++ {
+		if i == 5 {
+			// Kick currencyservice if CrashLoopBackOff backoff paused container restart after PodChaos.
+			if podsOut, _ := runQuickCmd(ctx, 3*time.Second, "kubectl", "-n", "boutique", "get", "pods", "--no-headers"); strings.Contains(podsOut, "CrashLoopBackOff") {
+				_, _ = runQuickCmd(ctx, 4*time.Second, "kubectl", "-n", "boutique", "delete", "pod", "-l", "app=currencyservice", "--force", "--grace-period=0")
+			}
+		}
+		if r, err := http.NewRequestWithContext(ctx, http.MethodGet, defaultStorefront+"/", nil); err == nil {
+			if resp, gerr := homeClient.Do(r); gerr == nil {
+				code := resp.StatusCode
+				_ = resp.Body.Close()
+				if code == http.StatusOK {
+					break
+				}
+			}
+		}
+		time.Sleep(800 * time.Millisecond)
 	}
 
+	k8sBoutiqueUp := false
+	if _, kerr := runQuickCmd(ctx, 3*time.Second, "kubectl", "-n", "boutique", "get", "svc", "frontend", "--no-headers"); kerr == nil {
+		k8sBoutiqueUp = true
+	}
 	composePath := findComposePath()
-	if composePath != "" {
+	if !k8sBoutiqueUp && composePath != "" {
 		if out, err := runQuickCmd(ctx, 25*time.Second, "docker", "compose", "-f", composePath, "up", "-d"); err != nil {
 			return "", fmt.Errorf("docker compose up: %w (%s)", err, out)
 		}

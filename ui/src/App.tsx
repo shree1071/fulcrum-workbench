@@ -29,7 +29,8 @@ import { EvalDashboard } from './components/EvalDashboard';
 import { FaultSuitePage } from './components/FaultSuitePage';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { InvestigationTimeline } from './components/InvestigationTimeline';
-import { LandingPage } from './components/LandingPage';
+import { LandingPage, type WorkbenchTargetPage } from './components/LandingPage';
+import { DocsPage } from './components/DocsPage';
 import { LiveReportsPage } from './components/LiveReportsPage';
 import { LiveTelemetryAtlas } from './components/LiveTelemetryAtlas';
 import { ModelsPage } from './components/ModelsPage';
@@ -55,17 +56,7 @@ import type {
 
 type Page =
   | 'landing'
-  | 'dashboard'
-  | 'investigations'
-  | 'reports'
-  | 'runbooks'
-  | 'faults'
-  | 'models'
-  | 'mcp'
-  | 'policies'
-  | 'slack_prs'
-  | 'telemetry'
-  | 'eval';
+  | WorkbenchTargetPage;
 
 const TURNS_KEY = 'fulcrum.chat.turns.v1';
 
@@ -281,6 +272,7 @@ export function App() {
     { id: 'slack_prs', label: 'Slack & KB PRs', icon: GitPullRequest },
     { id: 'models', label: 'Models', icon: Cpu },
     { id: 'eval', label: 'Monitor & Eval', icon: Sparkles },
+    { id: 'docs', label: 'Docs', icon: BookOpen },
   ];
 
   const filteredIncidents = incidents.filter((inc) => {
@@ -902,6 +894,8 @@ export function App() {
               }}
             />
           )}
+
+          {page === 'docs' && <DocsPage onBackHome={() => setPage('landing')} />}
         </div>
       </main>
     </div>
