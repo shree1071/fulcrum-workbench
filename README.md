@@ -6,7 +6,7 @@
 
 **AI SRE & Change-Aware Incident Control Plane — powered by Google Gemini (`gemini-3-flash-preview` / `gemini-2.5-flash`), 9-service Online Boutique telemetry & heatmaps, Chaos Mesh (`chaos-mesh/chaos-mesh`) fault injection, Team Runbooks, PDF Live Reports, compact Slack/Teams ChatOps, and human-approved GitHub code-fix PRs.**
 
-### 🌐 Live UI Preview → **[fulcrum-sre.vercel.app](https://fulcrum-sre.vercel.app)** · 📖 **[Detailed Engineering Docs](docs/DOCUMENTATION.md)** · 🛒 **[Online Boutique + Chaos Mesh Repo](https://github.com/shree1071/online-boutique-chaos)** · 🗺️ **[Plan & Architecture](PLAN.md)**
+### 🌐 Live UI Preview → **[fulcrum-sre.vercel.app](https://fulcrum-sre.vercel.app)** · 🎤 **[Judge Demo Guide](docs/JUDGE_DEMO_GUIDE.md)** · 📖 **[Detailed Engineering Docs](docs/DOCUMENTATION.md)** · 🛒 **[Online Boutique + Chaos Mesh Repo](https://github.com/shree1071/online-boutique-chaos)** · 🗺️ **[Plan & Architecture](PLAN.md)**
 
 [![Live Demo](https://img.shields.io/badge/demo-fulcrum--sre.vercel.app-6366f1?style=flat-square)](https://fulcrum-sre.vercel.app)
 [![Model](https://img.shields.io/badge/Gemini-2.5_Flash_%7C_3_Flash-4285F4?style=flat-square&logo=google&logoColor=white)](https://ai.google.dev/gemini-api/docs)
@@ -480,6 +480,247 @@ $r.data.result | ConvertTo-Json -Depth 6
 ```
 
 Compare the sample timestamp and value with the deployment's **AVAILABLE** count. Check [Prometheus targets](http://127.0.0.1:9090/targets) if there is no series after two scrape intervals. In [Grafana](http://127.0.0.1:3001/), open the provisioned dashboard or run the same query in Explore against Prometheus. Grafana is a view of the metrics. This stack does not install Loki. Use `kubectl logs` for pod logs unless you have connected a separate log backend.
+
+#### Replicate Local Grafana Alerting Rules & Webhook (Any Laptop)
+
+To run **zero-token Grafana Unified Alerting → Fulcrum Webhook correlation** on a friend's laptop (using native Windows Prometheus + Grafana `11.x` so Docker RAM stays low):
+
+1. **Provision the Prometheus datasource** at `<grafana-home>\conf\provisioning\datasources\prometheus.yml`:
+   ```yaml
+   apiVersion: 1
+   datasources:
+     - name: Prometheus
+       uid: prometheus
+       type: prometheus
+       access: proxy
+       url: http://127.0.0.1:9090
+       isDefault: true
+       editable: true
+       jsonData:
+         timeInterval: 15s
+         httpMethod: POST
+   ```
+
+2. **Provision the Fulcrum webhook contact point, notification policy, and all 5 alert rules** at `<grafana-home>\conf\provisioning\alerting\fulcrum-webhook.yml`:
+   ```yaml
+   apiVersion: 1
+   contactPoints:
+     - orgId: 1
+       name: fulcrum-webhook
+       receivers:
+         - uid: fulcrum-webhook-receiver
+           type: webhook
+           disableResolveMessage: false
+           settings:
+             url: http://127.0.0.1:8080/api/webhooks/grafana
+             httpMethod: POST
+   policies:
+     - orgId: 1
+       receiver: fulcrum-webhook
+       group_by: ['alertname', 'namespace', 'deployment']
+       group_wait: 10s
+       group_interval: 30s
+       repeat_interval: 5m
+   groups:
+     - orgId: 1
+       name: online-boutique-alerts
+       folder: Online Boutique
+       interval: 30s
+       rules:
+         - uid: boutique-deploy-unavail
+           title: BoutiqueDeploymentUnavailable
+           condition: C
+           for: 15s
+           noDataState: OK
+           execErrState: OK
+           labels: { alertname: BoutiqueDeploymentUnavailable, namespace: boutique, severity: critical }
+           annotations: { summary: "Online Boutique deployment has unavailable replicas" }
+           data:
+             - refId: A
+               relativeTimeRange: { from: 300, to: 0 }
+               datasourceUid: prometheus
+               model:
+                 expr: sum by (deployment) (kube_deployment_status_replicas_unavailable{namespace="boutique"})
+                 instant: true
+                 refId: A
+             - refId: B
+               relativeTimeRange: { from: 300, to: 0 }
+               datasourceUid: __expr__
+               model: { type: reduce, expression: A, reducer: last, refId: B }
+             - refId: C
+               relativeTimeRange: { from: 300, to: 0 }
+               datasourceUid: __expr__
+               model:
+                 type: threshold
+                 expression: B
+                 conditions: [{ evaluator: { params: [0], type: gt } }]
+                 refId: C
+         - uid: boutique-pod-not-ready
+           title: BoutiquePodNotReady
+           condition: C
+           for: 20s
+           noDataState: OK
+           execErrState: OK
+           labels: { alertname: BoutiquePodNotReady, namespace: boutique, severity: critical }
+           annotations: { summary: "One or more containers in boutique are not ready" }
+           data:
+             - refId: A
+               relativeTimeRange: { from: 300, to: 0 }
+               datasourceUid: prometheus
+               model:
+                 expr: sum by (pod) (kube_pod_container_status_ready{namespace="boutique"} == 0)
+                 instant: true
+                 refId: A
+             - refId: B
+               relativeTimeRange: { from: 300, to: 0 }
+               datasourceUid: __expr__
+               model: { type: reduce, expression: A, reducer: last, refId: B }
+             - refId: C
+               relativeTimeRange: { from: 300, to: 0 }
+               datasourceUid: __expr__
+               model:
+                 type: threshold
+                 expression: B
+                 conditions: [{ evaluator: { params: [0], type: gt } }]
+                 refId: C
+         - uid: boutique-pod-restarts
+           title: BoutiquePodRestarts
+           condition: C
+           for: 0s
+           noDataState: OK
+           execErrState: OK
+           labels: { alertname: BoutiquePodRestarts, namespace: boutique, severity: high }
+           annotations: { summary: "Container restarts detected in boutique over last 5m" }
+           data:
+             - refId: A
+               relativeTimeRange: { from: 300, to: 0 }
+               datasourceUid: prometheus
+               model:
+                 expr: sum by (pod) (increase(kube_pod_container_status_restarts_total{namespace="boutique"}[5m]))
+                 instant: true
+                 refId: A
+             - refId: B
+               relativeTimeRange: { from: 300, to: 0 }
+               datasourceUid: __expr__
+               model: { type: reduce, expression: A, reducer: last, refId: B }
+             - refId: C
+               relativeTimeRange: { from: 300, to: 0 }
+               datasourceUid: __expr__
+               model:
+                 type: threshold
+                 expression: B
+                 conditions: [{ evaluator: { params: [0], type: gt } }]
+                 refId: C
+         - uid: boutique-high-cpu
+           title: BoutiqueHighCPU
+           condition: C
+           for: 30s
+           noDataState: OK
+           execErrState: OK
+           labels: { alertname: BoutiqueHighCPU, namespace: boutique, severity: high }
+           annotations: { summary: "Pod CPU usage exceeded 0.25 cores in boutique" }
+           data:
+             - refId: A
+               relativeTimeRange: { from: 300, to: 0 }
+               datasourceUid: prometheus
+               model:
+                 expr: sum by (pod) (rate(container_cpu_usage_seconds_total{container!="",container!="POD",namespace="boutique"}[2m]))
+                 instant: true
+                 refId: A
+             - refId: B
+               relativeTimeRange: { from: 300, to: 0 }
+               datasourceUid: __expr__
+               model: { type: reduce, expression: A, reducer: last, refId: B }
+             - refId: C
+               relativeTimeRange: { from: 300, to: 0 }
+               datasourceUid: __expr__
+               model:
+                 type: threshold
+                 expression: B
+                 conditions: [{ evaluator: { params: [0.25], type: gt } }]
+                 refId: C
+         - uid: boutique-high-memory
+           title: BoutiqueHighMemory
+           condition: C
+           for: 30s
+           noDataState: OK
+           execErrState: OK
+           labels: { alertname: BoutiqueHighMemory, namespace: boutique, severity: medium }
+           annotations: { summary: "Pod working-set memory exceeded 256 MiB in boutique" }
+           data:
+             - refId: A
+               relativeTimeRange: { from: 300, to: 0 }
+               datasourceUid: prometheus
+               model:
+                 expr: sum by (pod) (container_memory_working_set_bytes{container!="",container!="POD",namespace="boutique"})
+                 instant: true
+                 refId: A
+             - refId: B
+               relativeTimeRange: { from: 300, to: 0 }
+               datasourceUid: __expr__
+               model: { type: reduce, expression: A, reducer: last, refId: B }
+             - refId: C
+               relativeTimeRange: { from: 300, to: 0 }
+               datasourceUid: __expr__
+               model:
+                 type: threshold
+                 expression: B
+                 conditions: [{ evaluator: { params: [268435456], type: gt } }]
+                 refId: C
+   ```
+
+3. **Start lean Prometheus (`:9090`), Grafana (`:3001`), and `kubectl proxy` (`:8001`)** (each in its own terminal):
+   ```powershell
+   # Terminal 1 — kubectl proxy
+   kubectl proxy --address=127.0.0.1 --port=8001
+
+   # Terminal 2 — lean native Prometheus (~73 MB RAM)
+   $env:GOMEMLIMIT = '96MiB'; $env:GOGC = '75'
+   .\prometheus.exe --config.file=prometheus-boutique.yml --storage.tsdb.path=data `
+     --storage.tsdb.retention.time=6h --storage.tsdb.retention.size=256MB `
+     --web.listen-address=127.0.0.1:9090 --web.enable-lifecycle
+
+   # Terminal 3 — native Grafana 11.x (~66 MB RAM, loads alerting YAML on boot)
+   .\bin\grafana-server.exe --homepath . --config .\conf\custom.ini
+   ```
+
+4. **Set environment variables & start Fulcrum (`:8080`, ~80 MB RAM)** — never commit secrets to Git:
+   ```powershell
+   $env:GOMEMLIMIT = '96MiB'; $env:GOGC = '75'
+   $env:GEMINI_API_KEY = '<your-gemini-key>'
+   # Optional Slack Socket Mode (alerts + thread replies + PR open/merge in Slack)
+   $env:SLACK_BOT_TOKEN = '<xoxb-...>'
+   $env:SLACK_APP_TOKEN = '<xapp-...>'
+   $env:SLACK_CHANNEL = '<channel-id>'
+   # GitHub App auth so PRs open as app/fulcrum-sre (not your personal account)
+   $env:GITHUB_APP_ID = '<your-app-id>'
+   $env:GITHUB_PRIVATE_KEY_PATH = '<path-to-private-key.pem>'
+   $env:GITHUB_REPO = 'shree1071/online-boutique-chaos'
+   $env:GITHUB_BASE_BRANCH = 'main'
+   # Live Kubernetes + Observability
+   $env:FULCRUM_GRAPH_KUBE_CONTEXT = 'kind-fulcrum-test'
+   $env:FULCRUM_GRAPH_NAMESPACE = 'boutique'
+   $env:PROMETHEUS_URL = 'http://127.0.0.1:9090'
+   $env:GRAFANA_URL = 'http://127.0.0.1:3001'
+   $env:GRAFANA_DATASOURCE_UID = 'prometheus'
+
+   & "$env:TEMP\fulcrum.exe" workbench -addr 127.0.0.1:8080 -ui-dir ui/dist -model gemini-2.5-flash
+   ```
+
+5. **Verify Grafana rules + webhook correlation end-to-end:**
+   - Open [Grafana Alert Rules](http://127.0.0.1:3001/alerting/list) (confirm all **5 rules**), [Contact Points](http://127.0.0.1:3001/alerting/notifications) (`fulcrum-webhook`), and [Notification Policies](http://127.0.0.1:3001/alerting/routes).
+   - Send a correlated test webhook (returns `action=correlated` with `llm_skipped=true` when an active `currencyservice` incident exists):
+     ```powershell
+     curl.exe -X POST http://127.0.0.1:8080/api/webhooks/grafana `
+       -H "Content-Type: application/json" `
+       -d '{"status":"firing","alerts":[{"status":"firing","labels":{"alertname":"BoutiqueDeploymentUnavailable","namespace":"boutique","deployment":"checkoutservice","severity":"critical"}}]}'
+     Invoke-RestMethod http://127.0.0.1:8080/api/webhooks/grafana/status
+     ```
+   - Trigger a real `HTTP 500` outage on `:8081` (`currencyservice` pod failure) — on single-node `kind`, ensure `chaos-daemon` uses `--runtime containerd --runtime-socket-path /host-run/containerd/containerd.sock` and `chaos-controller-manager` has `ENABLE_LEADER_ELECTION=false`:
+     ```powershell
+     kubectl --context kind-fulcrum-test apply -f "deploy/online-boutique-chaos/chaos-mesh/experiments/07-currency-pod-failure.yaml"
+     ```
+   - Check **Service Graph** (`currency` red `ORIGIN` + `SPOF`), **Incidents → Monitors** (live webhook counters + `PROVEN`/`SILENT` badges), **Learning Loop** (`Sync merged PRs`), and tell **Lory** `"open a pr and merge it"` to fix and recover `:8081`. See [docs/JUDGE_DEMO_GUIDE.md](docs/JUDGE_DEMO_GUIDE.md) for the full 60-second demo script and Q&A.
 
 #### Connect the live graph
 
