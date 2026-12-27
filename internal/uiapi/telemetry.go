@@ -7,8 +7,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
+	"os"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -37,8 +41,8 @@ type ServiceBucket struct {
 // 10-bucket history for one service in the topology map.
 type ServiceTelemetry struct {
 	Name          string          `json:"name"`
-	Layer         string          `json:"layer"` // ENTRY | L1 | DOWNSTREAM
-	Role          string          `json:"role"`  // GATEWAY | ORCHESTRATOR | DATA SERVICE
+	Layer         string          `json:"layer"`  // ENTRY | L1 | DOWNSTREAM
+	Role          string          `json:"role"`   // GATEWAY | ORCHESTRATOR | DATA SERVICE
 	Status        string          `json:"status"` // healthy | degraded | down | offline
 	IsOrigin      bool            `json:"is_origin"`
 	RPS           float64         `json:"rps"`
@@ -61,16 +65,16 @@ type ServiceEdge struct {
 // TelemetrySnapshot is the live state of the demo stack: container status, the
 // storefront health probe, recent log lines, and live service topology metrics.
 type TelemetrySnapshot struct {
-	CheckedAt  string                   `json:"checked_at"`
-	Running    bool                     `json:"running"`
-	Healthy    bool                     `json:"healthy"`
-	HTTPStatus int                      `json:"http_status"`
-	FaultMode  string                   `json:"fault_mode,omitempty"`
-	Error      string                   `json:"error,omitempty"`
+	CheckedAt  string                  `json:"checked_at"`
+	Running    bool                    `json:"running"`
+	Healthy    bool                    `json:"healthy"`
+	HTTPStatus int                     `json:"http_status"`
+	FaultMode  string                  `json:"fault_mode,omitempty"`
+	Error      string                  `json:"error,omitempty"`
 	Containers []DockerContainerStatus `json:"containers"`
-	Events     []TelemetryEvent         `json:"events"`
-	Services   []ServiceTelemetry       `json:"services"`
-	Edges      []ServiceEdge            `json:"edges"`
+	Events     []TelemetryEvent        `json:"events"`
+	Services   []ServiceTelemetry      `json:"services"`
+	Edges      []ServiceEdge           `json:"edges"`
 }
 
 // Telemetry returns a live snapshot of the demo stack. It is the read-only
@@ -130,6 +134,7 @@ func (s *Service) Telemetry(ctx context.Context) TelemetrySnapshot {
 	}
 
 	// Live rolling 9-service Online Boutique topology & Chaos Mesh event stream.
+	syncLiveChaosFault(ctx)
 	var boutiqueEvents []TelemetryEvent
 	var chaosMode string
 	snap.Services, snap.Edges, boutiqueEvents, chaosMode = defaultBoutiqueChaos.buildTopologySnapshot(st.Containers)
@@ -145,11 +150,217 @@ func (s *Service) Telemetry(ctx context.Context) TelemetrySnapshot {
 		snap.HTTPStatus = 200
 	}
 
+	// Ground the topology map in REAL live Prometheus deployment readiness and storefront HTTP probes
+	// so failing services stay visibly red until actually recovered — even if kubectl/Chaos Mesh lags.
+	s.applyLiveBoutiqueHealth(ctx, &snap)
+
 	// Newest first, stable for equal timestamps.
 	sort.SliceStable(snap.Events, func(i, j int) bool {
 		return snap.Events[i].Timestamp > snap.Events[j].Timestamp
 	})
 	return snap
+}
+
+type liveBoutiqueHealthSample struct {
+	fetchedAt   time.Time
+	unavailable map[string]float64 // deployment -> unavailable replica count
+	storeStatus int                // HTTP status of http://127.0.0.1:8081/ (0 if unreachable)
+}
+
+var (
+	liveHealthMu     sync.Mutex
+	liveHealthCached liveBoutiqueHealthSample
+)
+
+func resetLiveHealthCache() {
+	liveHealthMu.Lock()
+	liveHealthCached = liveBoutiqueHealthSample{}
+	liveHealthMu.Unlock()
+}
+
+func boutiqueDeploymentToNode(dep string) string {
+	switch strings.ToLower(strings.TrimSpace(dep)) {
+	case "currencyservice":
+		return "currency"
+	case "paymentservice":
+		return "payment"
+	case "checkoutservice":
+		return "checkout"
+	case "cartservice":
+		return "cart"
+	case "productcatalogservice":
+		return "catalog"
+	case "shippingservice":
+		return "shipping"
+	case "recommendationservice":
+		return "recommendation"
+	case "redis-cart":
+		return "inventory"
+	case "frontend":
+		return "frontend"
+	default:
+		return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(dep)), "service")
+	}
+}
+
+func (s *Service) sampleLiveBoutiqueHealth(ctx context.Context) liveBoutiqueHealthSample {
+	liveHealthMu.Lock()
+	if !liveHealthCached.fetchedAt.IsZero() && time.Since(liveHealthCached.fetchedAt) < 5*time.Second {
+		cp := liveHealthCached
+		liveHealthMu.Unlock()
+		return cp
+	}
+	liveHealthMu.Unlock()
+
+	sample := liveBoutiqueHealthSample{
+		fetchedAt:   time.Now(),
+		unavailable: map[string]float64{},
+	}
+	ns := nonEmpty(strings.TrimSpace(os.Getenv("FULCRUM_GRAPH_NAMESPACE")), "boutique")
+	if promURL := s.observabilityConfig().promURL; promURL != "" {
+		qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		endpoint := strings.TrimRight(promURL, "/") + "/api/v1/query?query=" + url.QueryEscape(fmt.Sprintf(`kube_deployment_status_replicas_unavailable{namespace="%s"} > 0`, ns))
+		if req, err := http.NewRequestWithContext(qctx, http.MethodGet, endpoint, nil); err == nil {
+			if resp, rerr := (&http.Client{Timeout: 2 * time.Second}).Do(req); rerr == nil {
+				var payload struct {
+					Status string `json:"status"`
+					Data   struct {
+						Result []struct {
+							Metric map[string]string `json:"metric"`
+							Value  []any             `json:"value"`
+						} `json:"result"`
+					} `json:"data"`
+				}
+				if json.NewDecoder(resp.Body).Decode(&payload) == nil && payload.Status == "success" {
+					for _, r := range payload.Data.Result {
+						dep := strings.TrimSpace(r.Metric["deployment"])
+						if dep == "" || len(r.Value) < 2 {
+							continue
+						}
+						if raw, ok := r.Value[1].(string); ok {
+							if v, perr := strconv.ParseFloat(raw, 64); perr == nil && v > 0 {
+								sample.unavailable[dep] = v
+							}
+						}
+					}
+				}
+				_ = resp.Body.Close()
+			}
+		}
+		cancel()
+	}
+
+	pctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	if req, err := http.NewRequestWithContext(pctx, http.MethodGet, "http://127.0.0.1:8081/", nil); err == nil {
+		if resp, perr := (&http.Client{Timeout: 1500 * time.Millisecond}).Do(req); perr == nil {
+			sample.storeStatus = resp.StatusCode
+			_ = resp.Body.Close()
+		}
+	}
+	cancel()
+
+	liveHealthMu.Lock()
+	liveHealthCached = sample
+	liveHealthMu.Unlock()
+	return sample
+}
+
+func (s *Service) applyLiveBoutiqueHealth(ctx context.Context, snap *TelemetrySnapshot) {
+	if s.observabilityConfig().promURL == "" && strings.TrimSpace(os.Getenv("FULCRUM_GRAPH_KUBE_CONTEXT")) == "" {
+		return
+	}
+	applyLiveHealthOverlay(snap, s.sampleLiveBoutiqueHealth(ctx))
+}
+
+func applyLiveHealthOverlay(snap *TelemetrySnapshot, sample liveBoutiqueHealthSample) {
+	if len(sample.unavailable) == 0 && sample.storeStatus < 500 {
+		return
+	}
+	downNodes := map[string]bool{}
+	for dep, count := range sample.unavailable {
+		node := boutiqueDeploymentToNode(dep)
+		downNodes[node] = true
+		snap.Events = append(snap.Events, TelemetryEvent{
+			ID:        "live-unavail-" + dep,
+			Timestamp: snap.CheckedAt,
+			Service:   dep,
+			Level:     "ERROR",
+			Message:   fmt.Sprintf("Deployment %s has %.0f unavailable replica(s) — live Prometheus alert active", dep, count),
+			Source:    "health",
+		})
+	}
+	if sample.storeStatus >= 500 {
+		snap.Healthy = false
+		snap.HTTPStatus = sample.storeStatus
+		snap.FaultMode = nonEmpty(snap.FaultMode, "live-outage")
+		snap.Events = append(snap.Events, TelemetryEvent{
+			ID:        "live-storefront-500",
+			Timestamp: snap.CheckedAt,
+			Service:   "frontend",
+			Level:     "ERROR",
+			Message:   fmt.Sprintf("GET http://127.0.0.1:8081/ -> HTTP %d (live storefront returning errors)", sample.storeStatus),
+			Source:    "health",
+		})
+	} else if len(downNodes) > 0 {
+		snap.Healthy = false
+		snap.HTTPStatus = 503
+		snap.FaultMode = nonEmpty(snap.FaultMode, "live-outage")
+	}
+
+	callersOfDown := map[string]bool{}
+	for i := range snap.Edges {
+		e := &snap.Edges[i]
+		if downNodes[e.To] {
+			e.Healthy = false
+			e.ErrorPct = 100
+			callersOfDown[e.From] = true
+		}
+	}
+	// Mark services calling degraded callers as degraded only one hop further (frontend).
+	for i := range snap.Edges {
+		e := &snap.Edges[i]
+		if callersOfDown[e.To] && e.From == "frontend" && !downNodes[e.From] {
+			e.Healthy = false
+			if e.ErrorPct < 50 {
+				e.ErrorPct = 78
+			}
+			callersOfDown["frontend"] = true
+		}
+	}
+
+	for i := range snap.Services {
+		sv := &snap.Services[i]
+		if downNodes[sv.Name] {
+			sv.Status = "down"
+			sv.IsOrigin = true
+			sv.RPS = 0
+			sv.ErrorPct = 100
+			sv.PeakErrorPct = 100
+			if len(sv.Buckets) > 0 {
+				last := &sv.Buckets[len(sv.Buckets)-1]
+				last.ErrorPct = 100
+				last.RPS = 0
+			}
+		} else if sv.Name == "frontend" && sample.storeStatus >= 500 {
+			sv.Status = "down"
+			sv.ErrorPct = 100
+			sv.PeakErrorPct = 100
+			if len(sv.Buckets) > 0 {
+				sv.Buckets[len(sv.Buckets)-1].ErrorPct = 100
+			}
+		} else if callersOfDown[sv.Name] {
+			sv.Status = "degraded"
+			if sv.ErrorPct < 75 {
+				sv.ErrorPct = 78
+			}
+			if sv.PeakErrorPct < sv.ErrorPct {
+				sv.PeakErrorPct = sv.ErrorPct
+			}
+			if len(sv.Buckets) > 0 {
+				sv.Buckets[len(sv.Buckets)-1].ErrorPct = sv.ErrorPct
+			}
+		}
+	}
 }
 
 func fetchServiceLogs(ctx context.Context, url, service string) []TelemetryEvent {

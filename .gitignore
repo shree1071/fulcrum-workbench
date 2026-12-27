@@ -53,3 +53,7 @@ website/.hugo_build.lock
 .last-incident-id.txt
 .env.local
 .env.*
+/ui/dist-accounts/
+/ui/prisma/*.db*
+/ui/.fulcrum-local/
+/ui/.clerk/

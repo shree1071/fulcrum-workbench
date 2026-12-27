@@ -1,0 +1,56 @@
+[
+  {
+    "id": "grafana",
+    "name": "Grafana",
+    "title": "Find the panel behind a spike",
+    "match": "\\b(?:grafana|dashboards?|panels?|incidents?|outages?|down|unhealthy|root cause|investigate|rca)\\b",
+    "tools": [
+      "grafana_dashboards",
+      "grafana_dashboard_queries"
+    ],
+    "rules": [
+      "Find the service dashboard. Match the environment, time range and units to the incident.",
+      "Read grafana_dashboard_queries for the dashboard UID when available. Check the data source and variables before reusing the exact panel expression.",
+      "Link the panel and compare the spike with the previous healthy window. A dashboard link alone cannot confirm a cause."
+    ],
+    "example": "grafana_dashboard_queries({ \"uid\": \"<dashboard UID>\" })",
+    "prompt": "Find the Grafana panel for payment latency. Show its query, units and the evidence for any spike."
+  },
+  {
+    "id": "prometheus",
+    "name": "Prometheus",
+    "title": "Measure impact with PromQL",
+    "match": "\\b(?:grafana|dashboards?|panels?|prom(?:etheus|ql)?|metrics?|cpu|memory|restarts?|latency|p\\d{2,3}|rps|5xx|error rates?|spikes?|alerts?|throughput|slow|timeouts?|incidents?|outages?|down|unhealthy|root cause|investigate|rca)\\b",
+    "tools": [
+      "prometheus_query_range",
+      "prometheus_query",
+      "prometheus_metrics",
+      "prometheus_alerts"
+    ],
+    "rules": [
+      "Discover metric names and labels with prometheus_metrics or a matching panel. Scope to the affected service and environment.",
+      "Apply rate before summing counters. For classic histogram percentiles preserve le. Divide errors by total traffic over the same interval and check for zero traffic.",
+      "Use prometheus_query_range for trends. Compare with a healthy baseline and report units, window and missing series. Missing data does not imply zero errors."
+    ],
+    "example": "sum(rate(http_requests_total{service=\"payment\",code=~\"5..\"}[5m])) / sum(rate(http_requests_total{service=\"payment\"}[5m])) * 100",
+    "prompt": "Check the payment error rate over the last 30 minutes using PromQL. Show the query and explain the denominator."
+  },
+  {
+    "id": "loki",
+    "name": "Loki",
+    "title": "Isolate failures with LogQL",
+    "match": "\\b(?:loki|logql|logs?|logging|exceptions?|stack ?traces?|crash\\w*|5xx|timeouts?|incidents?|outages?|down|unhealthy|root cause|investigate|rca)\\b",
+    "tools": [
+      "query_logs",
+      "loki_query",
+      "loki_query_range"
+    ],
+    "rules": [
+      "Start with the incident window and verified namespace and service labels. Filter lines before parsing JSON. Limit returned lines.",
+      "Use LogQL only with a Loki source. With query_logs use its declared arguments and identify the actual backend. Never pass LogQL to a different log backend.",
+      "Correlate timestamps and request IDs with the metric spike. Redact sensitive values and separate repeated symptoms from the first failure."
+    ],
+    "example": "{namespace=\"boutique\", app=\"paymentservice\"} |= \"error\" | json | __error__=\"\"",
+    "prompt": "Check payment logs around the first failure. Explain how to narrow the Loki query and correlate it with errors."
+  }
+]

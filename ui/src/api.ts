@@ -1,18 +1,27 @@
+import {readSkill,selectSkills} from './querySkills'
+function runtimeGraph({skippedTemplates,manifests,instruments,origin,revision,importedAt,...graph}: Graph){return graph}
+import {account,accounts,sandbox} from './workspace'
+import type { Graph, Snapshot } from './discover'
 import { cloudFallback } from './cloudFallback';
 import type {
   ActionView,
   BoutiqueChaosStatus,
   CatalogEntryView,
   ChatAgentResult,
+  CheckAssertion,
   ComposioConnectResult,
   ComposioStatus,
   ConnectorView,
   DiagnosisReviewStatus,
   DockerEcommerceStatus,
   EvalCompareReport,
+  HealthCheck,
   IncidentRecord,
   MCPCallResult,
   MCPServerView,
+  MetricSnapshot,
+  ObservabilityStatus,
+  RunbookCheck,
   RunbookEntry,
   SlackActivitySnapshot,
   SystemState,
@@ -57,13 +66,18 @@ export function normalizeIncident(raw: IncidentRecord | null | undefined): Incid
   };
 }
 
-const API_BASE = ((import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE || '').replace(/\/$/, '');
+export const API_BASE = ((import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE || '').replace(/\/$/, '');
 
 async function request<T>(url: string, init?: RequestInit, fallback?: () => T): Promise<T> {
+  if(sandbox() && url !== '/account/chat'){
+    if(fallback)return fallback()
+    throw Error('Live infrastructure is unavailable in the sandbox.')
+  }
+  if(accounts)fallback=undefined
   try {
     const res = await fetch(`${API_BASE}${url}`, {
-      headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
       ...init,
+      headers: { 'Content-Type': 'application/json', ...(account?{'X-Workspace':account.owner}:{}), ...(init?.headers ?? {}) },
     });
     const contentType = res.headers.get('content-type') || '';
     const isJSON = contentType.includes('application/json');
@@ -149,6 +163,11 @@ export const api = {
       },
       () => cloudFallback.rejectAction(actionId, reason),
     ).then(normalizeIncident),
+  sendThreadReply: (incident_id: string, thread_ts: string, text: string) =>
+    request<IncidentRecord>('/api/slack/interact', {
+      method: 'POST',
+      body: JSON.stringify({ incident_id, thread_ts, text, action: 'send_thread_reply' }),
+    }).then(normalizeIncident),
   slackInteract: (body: {
     incident_id: string;
     action: 'approve' | 'reject' | 'feedback_up' | 'feedback_down' | 'silence' | 'thread_reply';
@@ -201,7 +220,7 @@ export const api = {
       cloudFallback.getConnectors,
     ),
   connectConnector: (body: { id: string; connected: boolean; endpoint?: string; account_label?: string }) =>
-    request<ConnectorView>(
+    !sandbox() ? Promise.reject(new Error('Use Connectors to test the server configuration or register a live MCP server. Manual status changes are disabled.')) : request<ConnectorView>(
       '/api/connectors/connect',
       {
         method: 'POST',
@@ -243,15 +262,36 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ server_id, tool, enabled }),
     }),
-  chatAgent: (body: { message: string; namespace?: string; workload?: string; provider?: string; mode?: string }) =>
-    request<ChatAgentResult>(
-      '/api/chat',
-      {
-        method: 'POST',
-        body: JSON.stringify(body),
-      },
-      () => cloudFallback.chatAgent(body),
-    ),
+  clusterGraph: (signal?:AbortSignal) => request<{graph:Graph;snapshot:Snapshot;label:string}>('/api/graph/cluster',{signal}),
+  graph: (graph: Graph, signal: AbortSignal) =>
+    request<Snapshot>('/api/graph', {method:'POST',body:JSON.stringify(runtimeGraph(graph)),signal}),
+  chatAgent: (body: { hasCapturedPath?:boolean; document?:string; incident_id?: string; graph?: Graph; message: string; namespace?: string; workload?: string; provider?: string; mode?: string },
+    history: {question:string; answer:string}[] = [], signal?: AbortSignal) => {
+    const skill=readSkill(body.message)
+    if(skill) return Promise.resolve<ChatAgentResult>({
+      id:crypto.randomUUID(),question:body.message,answer:skill.title+'. Expand the skill for the checklist and example.',
+      skills:[skill.id],model:'Local guide',mode:'reference',started_at:new Date().toISOString(),duration_ms:0,status:'completed',steps:[]
+    })
+    if(body.graph)body={...body,graph:runtimeGraph(body.graph)};
+    const {hasCapturedPath,...requestBody}=body
+    if (!sandbox()) return request<ChatAgentResult>('/api/chat', {
+      method:'POST', signal, body: JSON.stringify({...requestBody, message:history.length
+        ? 'Prior conversation for context (JSON): '+JSON.stringify(history)+'\nCurrent question: '+body.message : body.message})
+    });
+    const incident = cloudFallback.listIncidents().incidents.find(i=>i.id===body.incident_id);
+    const sample = cloudFallback.getTelemetry();
+    const skills=selectSkills(body.message,!!(body.graph || incident))
+    const context = {
+      queryGuides:skills.map(({name,rules,example})=>({name,rules,unexecutedExample:example})),
+      document:body.document?.slice(0,16000),
+      graph:body.graph && !hasCapturedPath ? JSON.stringify(body.graph).slice(0,14000) : undefined,
+      incident:incident && {title:incident.title, workload:incident.workload, status:incident.status, causes:incident.root_causes},
+      sample:body.graph || (incident && hasCapturedPath) ? undefined : {fault:sample.fault_mode, services:(sample.services ?? []).map(({name,status,error_pct,p95_ms,rps})=>({name,status,error_pct,p95_ms,rps}))},
+    };
+    return request<ChatAgentResult>('/account/chat', {
+      method:'POST',signal,body:JSON.stringify({message:body.message,history,context})
+    }).then(result=>({...result,skills:skills.map(s=>s.id)}));
+  },
   callMCPTool: (server_id: string, tool: string, args: unknown) =>
     request<MCPCallResult>(
       '/api/mcp/call',
@@ -288,7 +328,7 @@ export const api = {
       () => cloudFallback.injectDockerFault(fault, auto_trigger),
     ),
   injectChaosFault: (fault: string, auto_trigger = true) =>
-    request<{ status: DockerEcommerceStatus; chaos: BoutiqueChaosStatus; fault: string; k8s_applied?: boolean; k8s_detail?: string; incident?: IncidentRecord }>(
+    request<{ status: DockerEcommerceStatus; chaos: BoutiqueChaosStatus; fault: string; k8s_applied?: boolean; k8s_detail?: string; trigger_error?: string; incident?: IncidentRecord }>(
       '/api/chaos/inject',
       {
         method: 'POST',
@@ -302,8 +342,10 @@ export const api = {
     service: string;
     fault_pattern: string;
     risk: 'Safe' | 'Guarded';
+    kind?: 'runbook' | 'cookbook';
     author: string;
     content: string;
+    checks?: RunbookCheck[];
   }) =>
     request<RunbookEntry>(
       '/api/runbooks',
@@ -321,4 +363,60 @@ export const api = {
       },
       () => cloudFallback.deleteRunbook(id),
     ),
+  getObservabilityStatus: () => request<ObservabilityStatus>('/api/observability/status'),
+  configureObservability: (body: {
+    prometheus_url: string;
+    grafana_url: string;
+    grafana_token?: string;
+    grafana_datasource_uid?: string;
+  }) =>
+    request<ObservabilityStatus>('/api/observability/configure', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  captureMetricSnapshot: (body: {
+    query: string;
+    title?: string;
+    description?: string;
+    unit?: string;
+    window_minutes?: number;
+  }) =>
+    request<MetricSnapshot>('/api/observability/snapshot', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  listChecks: () =>
+    request<{ checks: HealthCheck[]; prometheus_configured: boolean }>('/api/checks'),
+  addCheck: (body: {
+    name?: string;
+    title: string;
+    priority: 'critical' | 'high' | 'medium' | 'low';
+    query: string;
+    unit?: string;
+    dashboard_uid?: string;
+    panel_id?: number;
+    assertion: CheckAssertion;
+    interval_seconds?: number;
+  }) =>
+    request<HealthCheck>('/api/checks', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  runCheck: (id: string) =>
+    request<HealthCheck>(`/api/checks/${encodeURIComponent(id)}/run`, { method: 'POST' }),
+  runAllChecks: () =>
+    request<{ checks: HealthCheck[]; prometheus_configured: boolean }>('/api/checks/run-all', {
+      method: 'POST',
+    }),
+  toggleCheck: (id: string, paused: boolean) =>
+    request<HealthCheck>(`/api/checks/${encodeURIComponent(id)}/toggle`, {
+      method: 'POST',
+      body: JSON.stringify({ paused }),
+    }),
+  deleteCheck: (id: string) =>
+    request<{ ok: boolean }>(`/api/checks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getGrafanaWebhookStats: () =>
+    request<import('./types').GrafanaWebhookStats>('/api/webhooks/grafana/status'),
+  syncLearningLoop: () =>
+    request<import('./types').LearningSyncResult>('/api/learning/sync', { method: 'POST' }),
 };

@@ -1,3 +1,4 @@
+import {sandbox} from '../workspace'
 import { useState } from 'react';
 import {
   AlertTriangle,
@@ -20,21 +21,17 @@ import {
   XCircle,
   Zap,
 } from 'lucide-react';
-import type { DiagnosisReviewStatus, IncidentRecord, ToolEvent } from '../types';
-import { api } from '../api';
-import { FulcrumMark } from './FulcrumMark';
-import { Markdown } from './Markdown';
+import type { DiagnosisReviewStatus, IncidentRecord } from '../types';
+import { MetricSnapshotCard, parseMetricSnapshot } from './MetricSnapshotCard';
 import { TraceInspectorModal, toolEventsToTraceItems } from './TraceInspectorModal';
 
 interface Props {
   incident: IncidentRecord;
   onReviewDiagnosis: (status: DiagnosisReviewStatus, correctedCause?: string, notes?: string) => Promise<void>;
-  onFollowUp?: (message: string) => Promise<void>;
   onDryRunAction: (actionId: string) => Promise<void>;
   onApproveAction: (actionId: string) => Promise<void>;
   onRejectAction: (actionId: string, reason: string) => Promise<void>;
   onSendGitHubPR?: () => Promise<void>;
-  onMergePR?: (prNumber: number) => Promise<void>;
   githubRepo?: string;
   busy: boolean;
 }
@@ -42,67 +39,20 @@ interface Props {
 export function InvestigationTimeline({
   incident,
   onReviewDiagnosis,
-  onFollowUp,
   onDryRunAction,
   onApproveAction,
   onRejectAction,
   onSendGitHubPR,
-  onMergePR,
   githubRepo,
   busy,
 }: Props) {
   const [expandedSteps, setExpandedSteps] = useState<Record<number, boolean>>({ 0: true });
   const [correctionText, setCorrectionText] = useState('');
   const [showCorrectForm, setShowCorrectForm] = useState(false);
-  const [followUpText, setFollowUpText] = useState('');
-  const [copilotChat, setCopilotChat] = useState<Array<{ id: string; role: 'user' | 'lory'; text: string; steps?: ToolEvent[]; model?: string; durationMs?: number; incidentId: string }>>([]);
-  const [copilotLoading, setCopilotLoading] = useState(false);
-  const [openCopilotStep, setOpenCopilotStep] = useState<Record<string, boolean>>({});
   const [blockReason, setBlockReason] = useState('Manual verification preferred');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [highlightedEv, setHighlightedEv] = useState<string | null>(null);
   const [showTrace, setShowTrace] = useState(false);
-
-  const hasLivePR = Boolean(incident.pull_request?.live_forge && incident.pull_request?.url);
-  const visibleChat = copilotChat.filter((m) => m.incidentId === incident.id);
-
-  const handleCopilotSubmit = async () => {
-    const txt = followUpText.trim();
-    if (!txt || busy || copilotLoading) return;
-    setFollowUpText('');
-    if (/^(yes|y|ok|sure|open pr|write fix|send pr|create pr)$/i.test(txt) && onSendGitHubPR && !hasLivePR) {
-      await onSendGitHubPR();
-      return;
-    }
-    const uMsg = { id: `u-${Date.now()}`, role: 'user' as const, text: txt, incidentId: incident.id };
-    setCopilotChat((prev) => [...prev, uMsg]);
-    setCopilotLoading(true);
-    try {
-      const ctxPrompt = `Incident "${incident.title || incident.alert_name}" in ${incident.namespace}/${incident.workload} (root cause: ${incident.root_causes[0]?.summary || 'unknown'}). User asks: ${txt}. Answer concisely with Problem and Resolution.`;
-      const res = await api.chatAgent({
-        message: ctxPrompt,
-        namespace: incident.namespace,
-        workload: incident.workload,
-        mode: 'agent',
-      });
-      setCopilotChat((prev) => [
-        ...prev,
-        {
-          id: `l-${Date.now()}`,
-          role: 'lory',
-          text: res.answer || incident.root_causes[0]?.suggested_action || 'Inspection complete.',
-          steps: res.steps,
-          model: res.model,
-          durationMs: res.duration_ms,
-          incidentId: incident.id,
-        },
-      ]);
-    } catch {
-      if (onFollowUp) await onFollowUp(txt);
-    } finally {
-      setCopilotLoading(false);
-    }
-  };
 
   const toggleStep = (idx: number) => setExpandedSteps((p) => ({ ...p, [idx]: !p[idx] }));
 
@@ -281,14 +231,14 @@ export function InvestigationTimeline({
                   return (
                     <div
                       key={j}
-                      className={`flex items-start gap-2 rounded-[6px] border px-2.5 py-1.5 text-xs ${
+                      className={`flex flex-wrap items-start gap-2 rounded-[6px] border px-2.5 py-1.5 text-xs ${
                         ungrounded
                           ? 'border-rose-500/30 bg-rose-500/10 text-rose-200'
                           : 'border-[#23252a] bg-[#0f1011] text-[#d0d6e0]'
                       }`}
                     >
                       <span className="font-mono text-[11px] text-[#62666d]">[{j}]</span>
-                      <span className="flex-1">{ev}</span>
+                      <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{ev}</span>
                       {(() => {
                         const evId = evidenceIdFor(ev);
                         return evId ? (
@@ -362,7 +312,7 @@ export function InvestigationTimeline({
           </div>
         )}
 
-        {/* Human Control: Confirm / Correct / Reject Diagnosis + Ask Lory Copilot */}
+        {/* Human Control: Confirm / Correct / Reject Diagnosis */}
         {incident.status !== 'investigating' && (
           <div className="mt-4 border-t border-[#23252a] pt-4">
             <div className="flex flex-wrap items-center gap-2">
@@ -388,7 +338,7 @@ export function InvestigationTimeline({
               >
                 <XCircle className="h-3.5 w-3.5" /> Reject Diagnosis
               </button>
-              {incident.pull_request?.live_forge && incident.pull_request?.url ? (
+              {incident.pull_request?.live_forge && incident.pull_request?.url && (
                 <a
                   href={incident.pull_request.url}
                   target="_blank"
@@ -396,20 +346,9 @@ export function InvestigationTimeline({
                   className="ml-auto inline-flex items-center gap-1.5 rounded-[8px] border border-[#27a644]/40 bg-[#27a644]/15 px-3 py-1.5 text-xs font-medium text-[#7ce39c] hover:bg-[#27a644]/25"
                 >
                   <GitPullRequest className="h-3.5 w-3.5" />
-                  Live GitHub PR #{incident.pull_request.number}
+                  PR #{incident.pull_request.number} · {incident.pull_request.state}
                   <ExternalLink className="h-3 w-3" />
                 </a>
-              ) : (
-                onSendGitHubPR && (
-                  <button
-                    disabled={busy}
-                    onClick={() => onSendGitHubPR()}
-                    className="ml-auto inline-flex items-center gap-1.5 rounded-[8px] border border-[#5e6ad2]/50 bg-[#5e6ad2]/15 px-3 py-1.5 text-xs font-medium text-[#c5cbff] hover:bg-[#5e6ad2]/25 disabled:opacity-50"
-                  >
-                    <GitPullRequest className="h-3.5 w-3.5" />
-                    Send Live PR{githubRepo ? ` (${githubRepo})` : ' to GitHub'}
-                  </button>
-                )
               )}
             </div>
             {showCorrectForm && (
@@ -432,238 +371,6 @@ export function InvestigationTimeline({
                 </button>
               </div>
             )}
-            {/* Conversational Incident Copilot + Lory Inline Chat + Guided PR Workflow */}
-            <div className="mt-4 rounded-[12px] border border-[#2a2d38] bg-[#0a0b0e] p-4">
-              <div className="mb-3 flex items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2 font-semibold text-[#f7f8f8]">
-                  <span className="h-2 w-2 rounded-full bg-[#27a644]" />
-                  Ask Lory · Fulcrum Incident Copilot
-                </div>
-                <span className="font-mono text-[10px] text-[#8a8f98]">
-                  {githubRepo || 'shree1071/online-boutique-chaos'}
-                </span>
-              </div>
-
-              <div className="space-y-3 text-xs">
-                {/* Lory Card: mirrors ChatPage layout with Problem + Resolution + Tool calls + Fix PR prompt */}
-                <div className="flex items-start gap-2.5">
-                  <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] border border-[#23252a] bg-[#0f1011]">
-                    <FulcrumMark size={18} />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="mb-1.5 flex flex-wrap items-center gap-2 text-[11px]">
-                      <span className="font-medium text-[#f7f8f8]">Lory</span>
-                      <span className="inline-flex items-center gap-1 rounded-full bg-[#27a644]/15 px-2 py-0.5 text-[#27a644]">
-                        <CircleCheck className="h-3 w-3" /> answered
-                      </span>
-                      <span className="font-mono text-[#62666d]">{incident.model || 'gemini-2.5-flash'}</span>
-                      <button
-                        type="button"
-                        onClick={() => setShowTrace(true)}
-                        className="ml-auto inline-flex items-center gap-1 rounded-[6px] border border-[#23252a] bg-[#0f1011] px-2 py-0.5 text-[10px] font-medium text-[#d0d6e0] hover:border-[#5e6ad2]"
-                      >
-                        <GitBranch className="h-3 w-3 text-[#828fff]" /> View trace
-                      </button>
-                      {incident.duration_ms != null && (
-                        <span className="text-[#62666d]">{(incident.duration_ms / 1000).toFixed(1)}s</span>
-                      )}
-                    </div>
-                    <div className="rounded-[12px] rounded-tl-[4px] border border-[#23252a] bg-[#0f1011] p-3.5 text-[#d0d6e0]">
-                      <p className="leading-relaxed">
-                        <strong className="text-[#f7f8f8]">Problem:</strong>{' '}
-                        {incident.root_causes[0]?.summary || incident.title || incident.alert_name} (
-                        {Math.round(incident.confidence * 100)}% confidence).
-                      </p>
-                      <p className="mt-1.5 leading-relaxed">
-                        <strong className="text-[#7ce39c]">Resolution:</strong>{' '}
-                        {incident.root_causes[0]?.suggested_action ||
-                          'Revert the faulty configuration regression via GitHub PR and clear active Chaos Mesh faults.'}
-                      </p>
-
-                      {incident.steps.length > 0 && (
-                        <div className="mt-3 border-t border-[#23252a] pt-2.5">
-                          <div className="flex items-center gap-2 text-[11px] text-[#8a8f98]">
-                            <Terminal className="h-3.5 w-3.5 text-[#5e6ad2]" />
-                            <span>Tool calls</span>
-                            <span className="font-mono text-[#d0d6e0]">{incident.steps.length}</span>
-                          </div>
-                          <ol className="mt-1.5 space-y-1">
-                            {incident.steps.slice(0, 4).map((st) => {
-                              const k = `init-${st.step}`;
-                              const open = Boolean(openCopilotStep[k]);
-                              return (
-                                <li key={k} className="overflow-hidden rounded-[8px] border border-[#23252a] bg-[#040407]">
-                                  <button
-                                    type="button"
-                                    onClick={() => setOpenCopilotStep((p) => ({ ...p, [k]: !p[k] }))}
-                                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[11px] hover:bg-[#141516]"
-                                  >
-                                    <span className="font-mono text-[#62666d]">#{st.step}</span>
-                                    <span className="font-medium text-[#f7f8f8]">Executing {st.tool}</span>
-                                    <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
-                                      Safe
-                                    </span>
-                                    <span className={`rounded-full px-1.5 py-0.5 text-[10px] ${st.error ? 'bg-[#e5484d]/15 text-[#e5484d]' : 'bg-[#27a644]/15 text-[#27a644]'}`}>
-                                      {st.error ? 'error' : 'ok'}
-                                    </span>
-                                    <span className="ml-auto font-mono text-[#62666d]">{st.duration_ms}ms</span>
-                                    <ChevronDown className={`h-3 w-3 text-[#62666d] transition ${open ? 'rotate-180' : ''}`} />
-                                  </button>
-                                  {open && (
-                                    <pre className="max-h-36 overflow-auto border-t border-[#23252a] bg-[#010102] p-2.5 text-[11px] text-[#9ca3af]">
-                                      {st.error || st.output}
-                                    </pre>
-                                  )}
-                                </li>
-                              );
-                            })}
-                          </ol>
-                        </div>
-                      )}
-
-                      {!hasLivePR && (
-                        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[#23252a] pt-3">
-                          <span className="text-[#9ca3af]">
-                            Would you like me to write the code fix and open a live GitHub PR?
-                          </span>
-                          {onSendGitHubPR && (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void onSendGitHubPR()}
-                              className="inline-flex items-center gap-1.5 rounded-[7px] bg-[#5e6ad2] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#6e7ae2] disabled:opacity-50"
-                            >
-                              <GitPullRequest className="h-3.5 w-3.5" /> Yes — Write Fix &amp; Open PR
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Inline Lory Q&A messages alongside the PR card */}
-                {visibleChat.map((m) =>
-                  m.role === 'user' ? (
-                    <div key={m.id} className="flex justify-end">
-                      <div className="rounded-[12px] rounded-br-[3px] border border-[#5e6ad2]/40 bg-[#5e6ad2]/15 px-3.5 py-2 text-[#e8eaf2]">
-                        {m.text}
-                      </div>
-                    </div>
-                  ) : (
-                    <div key={m.id} className="flex items-start gap-2.5">
-                      <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] border border-[#23252a] bg-[#0f1011]">
-                        <FulcrumMark size={18} />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="mb-1 flex items-center gap-2 text-[11px]">
-                          <span className="font-medium text-[#f7f8f8]">Lory</span>
-                          <span className="inline-flex items-center gap-1 rounded-full bg-[#27a644]/15 px-2 py-0.5 text-[#27a644]">
-                            <CircleCheck className="h-3 w-3" /> answered
-                          </span>
-                          {m.model && <span className="font-mono text-[#62666d]">{m.model}</span>}
-                          {m.durationMs != null && <span className="ml-auto text-[#62666d]">{(m.durationMs / 1000).toFixed(1)}s</span>}
-                        </div>
-                        <div className="rounded-[12px] rounded-tl-[4px] border border-[#23252a] bg-[#0f1011] p-3 text-[#d0d6e0]">
-                          <Markdown text={m.text} />
-                          {m.steps && m.steps.length > 0 && (
-                            <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-[#23252a] pt-2 text-[10px] text-[#8a8f98]">
-                              <Terminal className="h-3 w-3 text-[#5e6ad2]" />
-                              <span>Tools:</span>
-                              {m.steps.map((s) => (
-                                <code key={s.step} className="rounded bg-[#040407] px-1.5 py-0.5 text-[#d0d6e0]">
-                                  {s.tool} ({s.duration_ms}ms)
-                                </code>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  ),
-                )}
-
-                {copilotLoading && (
-                  <div className="rounded-[10px] border border-[#23252a] bg-[#121318] px-3 py-2 text-[11px] text-[#8a8f98]">
-                    Lory is analyzing logs, commits, and runbooks…
-                  </div>
-                )}
-
-                {/* User said Yes + Real Live GitHub PR Link + Approve & Merge button */}
-                {hasLivePR && incident.pull_request && (
-                  <>
-                    <div className="flex justify-end">
-                      <div className="rounded-[10px] rounded-br-[3px] border border-[#5e6ad2]/40 bg-[#5e6ad2]/15 px-3 py-2 text-[#e8eaf2]">
-                        Yes — write the fix and open a GitHub PR.
-                      </div>
-                    </div>
-                    <div className="rounded-[10px] border border-[#27a644]/40 bg-[#0d1912] p-3 text-[#d0d6e0]">
-                      <div className="font-semibold text-[#7ce39c]">
-                        Fulcrum Bot · Pull Request #{incident.pull_request.number}{' '}
-                        {incident.pull_request.state === 'merged' ? 'Merged' : 'Opened'}
-                      </div>
-                      <p className="mt-1 leading-relaxed">
-                        {incident.pull_request.state === 'merged'
-                          ? `PR #${incident.pull_request.number} has been approved and merged! Chaos Mesh experiments were cleared and Online Boutique (http://127.0.0.1:3000) has been restored.`
-                          : `I wrote the config & hardening fix plus OKF postmortem and opened PR #${incident.pull_request.number} on GitHub:`}
-                      </p>
-                      <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                        <a
-                          href={incident.pull_request.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1.5 rounded-[7px] border border-[#27a644]/50 bg-[#13261a] px-3 py-1.5 font-mono text-[11px] text-[#8be9a8] hover:bg-[#1a3323]"
-                        >
-                          {incident.pull_request.url}
-                          <ExternalLink className="h-3 w-3" />
-                        </a>
-                        {incident.pull_request.state !== 'merged' && onMergePR && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void onMergePR(incident.pull_request!.number)}
-                            className="inline-flex items-center gap-1.5 rounded-[7px] bg-[#27a644] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2ebf4f] disabled:opacity-50"
-                          >
-                            <CheckCircle2 className="h-3.5 w-3.5" /> Approve &amp; Merge PR #{incident.pull_request.number} → Restore App
-                          </button>
-                        )}
-                        {incident.pull_request.state === 'merged' && (
-                          <a
-                            href="http://127.0.0.1:3000"
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1.5 rounded-[7px] bg-[#27a644] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2ebf4f]"
-                          >
-                            Open Online Boutique (:3000) <ExternalLink className="h-3 w-3" />
-                          </a>
-                        )}
-                      </div>
-                    </div>
-                  </>
-                )}
-              </div>
-
-              {(onFollowUp || onSendGitHubPR) && (
-                <div className="mt-3 flex gap-2">
-                  <input
-                    value={followUpText}
-                    onChange={(e) => setFollowUpText(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') void handleCopilotSubmit();
-                    }}
-                    placeholder='Ask Lory about the fault/fix, or type "yes" to open the GitHub PR...'
-                    className="flex-1 rounded-[8px] border border-[#23252a] bg-[#010102] px-3 py-1.5 text-xs text-[#f7f8f8] focus:border-[#5e69d1] focus:outline-none"
-                  />
-                  <button
-                    disabled={busy || copilotLoading || !followUpText.trim()}
-                    onClick={() => void handleCopilotSubmit()}
-                    className="linear-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs disabled:opacity-50"
-                  >
-                    {copilotLoading ? 'Thinking…' : 'Send'}
-                  </button>
-                </div>
-              )}
-            </div>
           </div>
         )}
       </div>
@@ -681,8 +388,8 @@ export function InvestigationTimeline({
             {incident.actions.map((act) => (
               <div key={act.id} className="linear-inset p-4">
                 <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2">
+                  <div className="min-w-0 [overflow-wrap:anywhere]">
+                    <div className="flex flex-wrap items-center gap-2">
                       <code className="rounded-[6px] border border-[#23252a] bg-[#0f1011] px-2 py-0.5 text-xs font-medium text-[#828fff]">
                         {act.op}
                       </code>
@@ -846,11 +553,21 @@ export function InvestigationTimeline({
                       <span className="text-[11px] text-[#62666d]">{st.duration_ms} ms</span>
                     </div>
                   </button>
-                  {open && (
-                    <pre className="max-h-56 overflow-auto border-t border-[#23252a] bg-[#010102] p-3 text-xs leading-relaxed text-[#d0d6e0]">
-                      {st.output}
-                    </pre>
-                  )}
+                  {open && (() => {
+                    const snap = parseMetricSnapshot(st.output);
+                    if (snap) {
+                      return (
+                        <div className="border-t border-[#23252a] bg-[#08090c] p-3">
+                          <MetricSnapshotCard snapshot={snap} evidenceId={evId} />
+                        </div>
+                      );
+                    }
+                    return (
+                      <pre className="max-h-56 overflow-auto border-t border-[#23252a] bg-[#010102] p-3 text-xs leading-relaxed text-[#d0d6e0]">
+                        {st.output}
+                      </pre>
+                    );
+                  })()}
                 </div>
               );
             })}

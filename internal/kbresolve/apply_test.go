@@ -72,7 +72,9 @@ func TestApply(t *testing.T) {
 	if flipped, changed, _ := Apply(out, p); !changed || frontmatterOf(t, flipped)["resolution"] != nil {
 		t.Fatal("a persisting on the same fix deletes its resolution: ", string(flipped))
 	}
-	other := with(p, func(r *providers.AppliedResolution) { r.FixPR = "https://github.com/shree1071/cloud-native-ref/pull/2700" })
+	other := with(p, func(r *providers.AppliedResolution) {
+		r.FixPR = "https://github.com/shree1071/cloud-native-ref/pull/2700"
+	})
 	if kept, _, _ := Apply(out, other); frontmatterOf(t, kept)["resolution"] == nil {
 		t.Fatal("another fix's failure keeps the resolution")
 	}
@@ -169,7 +171,9 @@ func TestApplyFixRound1(t *testing.T) {
 	if !changed || resolution(d) == nil || strings.Contains(string(d), "did not hold") || strings.Count(string(d), "### Suggested") != 1 {
 		t.Fatal("resolved after persisting flips back: ", string(d))
 	}
-	g := with(res, func(r *providers.AppliedResolution) { r.FixPR = "https://github.com/shree1071/cloud-native-ref/pull/2700" })
+	g := with(res, func(r *providers.AppliedResolution) {
+		r.FixPR = "https://github.com/shree1071/cloud-native-ref/pull/2700"
+	})
 	e, _, _ := Apply(d, g)
 	f, changed, _ := Apply(e, res)
 	if !changed || frontmatterOf(t, f)["resolution"].(map[string]any)["fix_pr"] != res.FixPR {

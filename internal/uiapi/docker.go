@@ -252,28 +252,50 @@ func RecoverDockerEcommerce(ctx context.Context) (string, error) {
 	defaultBoutiqueChaos.appendLogLocked("chaos-mesh-controller", "INFO", "Human-approved recovery applied: Chaos Mesh experiments removed in namespace boutique", "health")
 	defaultBoutiqueChaos.mu.Unlock()
 
-	if expDir := findChaosExperimentDir(); expDir != "" {
-		_, _ = runQuickCmd(ctx, 4*time.Second, "kubectl", "delete", "-n", "boutique", "-f", expDir, "--ignore-not-found", "--wait=false")
+	ns := nonEmpty(strings.TrimSpace(os.Getenv("FULCRUM_GRAPH_NAMESPACE")), "boutique")
+	kctx := strings.TrimSpace(os.Getenv("FULCRUM_GRAPH_KUBE_CONTEXT"))
+	kargs := func(rest ...string) []string {
+		if kctx != "" {
+			return append([]string{"--context", kctx}, rest...)
+		}
+		return rest
 	}
-	_, _ = runQuickCmd(ctx, 4*time.Second, "kubectl", "delete", "-n", "boutique", "podchaos,networkchaos,stresschaos,httpchaos,dnschaos", "--all", "--ignore-not-found", "--wait=false")
+	if expDir := findChaosExperimentDir(); expDir != "" {
+		_, _ = runQuickCmd(ctx, 4*time.Second, "kubectl", kargs("delete", "-n", ns, "-f", expDir, "--ignore-not-found", "--wait=false")...)
+	}
+	_, _ = runQuickCmd(ctx, 4*time.Second, "kubectl", kargs("delete", "-n", ns, "podchaos,networkchaos,stresschaos,httpchaos,dnschaos", "--all", "--ignore-not-found", "--wait=false")...)
+	// Invalidate live Chaos Mesh + Prometheus health caches so the Service Graph flips green right away.
+	liveChaosMu.Lock()
+	liveChaosAt = time.Time{}
+	liveChaosItems = nil
+	liveChaosMu.Unlock()
+	resetLiveHealthCache()
 
-	// Wait for Online Boutique storefront home route (not just /_healthz) so currencyservice/paymentservice are ready.
+	// Wait for Online Boutique storefront home route (:8081) so currencyservice/paymentservice are back HTTP 200.
+	homeURLs := []string{"http://127.0.0.1:8081/", defaultStorefront + "/"}
 	homeClient := &http.Client{Timeout: 3 * time.Second}
 	for i := 0; i < 16; i++ {
-		if i == 5 {
-			// Kick currencyservice if CrashLoopBackOff backoff paused container restart after PodChaos.
-			if podsOut, _ := runQuickCmd(ctx, 3*time.Second, "kubectl", "-n", "boutique", "get", "pods", "--no-headers"); strings.Contains(podsOut, "CrashLoopBackOff") {
-				_, _ = runQuickCmd(ctx, 4*time.Second, "kubectl", "-n", "boutique", "delete", "pod", "-l", "app=currencyservice", "--force", "--grace-period=0")
+		if i == 3 || i == 6 {
+			// Kick any CrashLoopBackOff/unready pod immediately after Chaos Mesh deletion.
+			if podsOut, _ := runQuickCmd(ctx, 3*time.Second, "kubectl", kargs("-n", ns, "get", "pods", "--no-headers")...); strings.Contains(podsOut, "CrashLoopBackOff") || strings.Contains(podsOut, "0/1") {
+				_, _ = runQuickCmd(ctx, 4*time.Second, "kubectl", kargs("-n", ns, "delete", "pod", "-l", "app=currencyservice", "--force", "--grace-period=0")...)
 			}
 		}
-		if r, err := http.NewRequestWithContext(ctx, http.MethodGet, defaultStorefront+"/", nil); err == nil {
-			if resp, gerr := homeClient.Do(r); gerr == nil {
-				code := resp.StatusCode
-				_ = resp.Body.Close()
-				if code == http.StatusOK {
-					break
+		healthy := false
+		for _, u := range homeURLs {
+			if r, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil); err == nil {
+				if resp, gerr := homeClient.Do(r); gerr == nil {
+					code := resp.StatusCode
+					_ = resp.Body.Close()
+					if code == http.StatusOK {
+						healthy = true
+						break
+					}
 				}
 			}
+		}
+		if healthy {
+			break
 		}
 		time.Sleep(800 * time.Millisecond)
 	}
@@ -320,6 +342,9 @@ func RecoverDockerEcommerce(ctx context.Context) (string, error) {
 // a row, it opens a single coalesced Fulcrum incident (unless one is already
 // active or triggered within the cooldown window).
 func (s *Service) StartDockerWatchdog(ctx context.Context) {
+	if strings.TrimSpace(os.Getenv("FULCRUM_GRAPH_KUBE_CONTEXT")) != "" {
+		return
+	}
 	go func() {
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
@@ -403,6 +428,57 @@ type dockerLiveTool struct {
 
 func (t dockerLiveTool) Name() string        { return t.name }
 func (t dockerLiveTool) Description() string { return t.desc }
+func k8sLiveToolOutput(ctx context.Context, kctx, ns, tool, workload string) (string, bool) {
+	switch tool {
+	case "pod_status":
+		out, err := runQuickCmd(ctx, 4*time.Second, "kubectl", "--context", kctx, "-n", ns, "get", "deploy,pods", "-o", "wide")
+		if err != nil || strings.TrimSpace(out) == "" {
+			return "", false
+		}
+		return fmt.Sprintf("Live Kubernetes %s status:\n%s", ns, out), true
+	case "kube_events":
+		out, err := runQuickCmd(ctx, 4*time.Second, "kubectl", "--context", kctx, "-n", ns, "get", "events", "--sort-by=.lastTimestamp")
+		if err != nil || strings.TrimSpace(out) == "" {
+			return "", false
+		}
+		lines := strings.Split(strings.TrimSpace(out), "\n")
+		if len(lines) > 25 {
+			lines = append(lines[:1], lines[len(lines)-24:]...)
+		}
+		return fmt.Sprintf("Live Kubernetes %s events:\n%s", ns, strings.Join(lines, "\n")), true
+	case "query_logs":
+		target := nonEmpty(strings.TrimSpace(workload), "frontend")
+		out1, _ := runQuickCmd(ctx, 4*time.Second, "kubectl", "--context", kctx, "-n", ns, "logs", "deploy/"+target, "--tail=40")
+		out2, _ := runQuickCmd(ctx, 4*time.Second, "kubectl", "--context", kctx, "-n", ns, "logs", "deploy/frontend", "--tail=40")
+		var b strings.Builder
+		if strings.TrimSpace(out1) != "" {
+			fmt.Fprintf(&b, "=== %s logs ===\n%s\n", target, out1)
+		}
+		if target != "frontend" && strings.TrimSpace(out2) != "" {
+			fmt.Fprintf(&b, "=== frontend logs ===\n%s\n", out2)
+		}
+		if b.Len() == 0 {
+			return "", false
+		}
+		return b.String(), true
+	case "query_metrics":
+		out, err := runQuickCmd(ctx, 4*time.Second, "kubectl", "--context", kctx, "-n", ns, "get", "deploy", "-o", "custom-columns=NAME:.metadata.name,READY:.status.readyReplicas,DESIRED:.spec.replicas,UNAVAILABLE:.status.unavailableReplicas")
+		if err != nil || strings.TrimSpace(out) == "" {
+			return "", false
+		}
+		var probeLine string
+		client := &http.Client{Timeout: 3 * time.Second}
+		if resp, perr := client.Get("http://127.0.0.1:8081/"); perr == nil {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 400))
+			_ = resp.Body.Close()
+			probeLine = fmt.Sprintf("\nStorefront http://127.0.0.1:8081/ -> HTTP %d %s", resp.StatusCode, strings.TrimSpace(strings.ReplaceAll(string(body), "\n", " ")))
+		}
+		return fmt.Sprintf("Live Kubernetes %s deployment readiness:\n%s%s", ns, out, probeLine), true
+	default:
+		return "", false
+	}
+}
+
 func (t dockerLiveTool) Schema() string {
 	return `{"type":"object","properties":{"namespace":{"type":"string"},"query":{"type":"string"}}}`
 }
@@ -434,6 +510,12 @@ func (t dockerLiveTool) Call(ctx context.Context, _ string) (string, error) {
 		return b.String(), nil
 	}
 
+	if kctx := strings.TrimSpace(os.Getenv("FULCRUM_GRAPH_KUBE_CONTEXT")); kctx != "" && t.workload != "checkout-api" {
+		ns := nonEmpty(strings.TrimSpace(os.Getenv("FULCRUM_GRAPH_NAMESPACE")), "boutique")
+		if out, ok := k8sLiveToolOutput(ctx, kctx, ns, t.name, t.workload); ok {
+			return out, nil
+		}
+	}
 	st := ProbeDockerEcommerce(ctx)
 	svcs, _, evs, activeChaos := defaultBoutiqueChaos.buildTopologySnapshot(st.Containers)
 	if len(st.Containers) == 0 && activeChaos != "" && activeChaos != "healthy" {

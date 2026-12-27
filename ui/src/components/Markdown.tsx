@@ -6,11 +6,7 @@ import React from 'react';
 // first, so model output cannot inject HTML.
 
 function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
 function inline(s: string): string {
@@ -19,7 +15,7 @@ function inline(s: string): string {
   out = out.replace(/`([^`]+)`/g, '<code class="md-code">$1</code>');
   out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   out = out.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
-  out = out.replace(/_([^_\n]+)_/g, '<em>$1</em>');
+  out = out.replace(/(^|\s)_([^_\n]+)_(?=\s|$)/g, '$1<em>$2</em>');
   out = out.replace(
     /\[([^\]]+)\]\((https?:[^\s)]+)\)/g,
     '<a href="$2" target="_blank" rel="noreferrer" class="md-link">$1</a>',
@@ -38,13 +34,23 @@ function renderTable(lines: string[]): string {
   const head = rows[0];
   const body = rows.slice(2);
   const th = head.map((c) => `<th>${inline(c)}</th>`).join('');
-  const trs = body
-    .map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join('')}</tr>`)
-    .join('');
+  const trs = body.map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join('')}</tr>`).join('');
   return `<table class="md-table"><thead><tr>${th}</tr></thead><tbody>${trs}</tbody></table>`;
 }
 
-export function Markdown({ text }: { text: string }) {
+export function Markdown({
+  text,
+  sourceIds,
+  onSource,
+  onPreview,
+  onLeave,
+}: {
+  text: string;
+  sourceIds?: string[];
+  onSource?: (id: string) => void;
+  onPreview?: (id: string, el: HTMLElement) => void;
+  onLeave?: () => void;
+}) {
   const html = React.useMemo(() => {
     const lines = (text || '').replace(/\r\n/g, '\n').split('\n');
     const out: string[] = [];
@@ -150,8 +156,48 @@ export function Markdown({ text }: { text: string }) {
       i++;
     }
     closeList();
-    return out.join('\n');
-  }, [text]);
+    const rendered = out.join('\n');
+    if (!sourceIds?.length) return rendered;
+    const template = document.createElement('template');
+    template.innerHTML = rendered;
+    const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);
+    const nodes: Text[] = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode as Text);
+    for (const node of nodes) {
+      if (node.parentElement?.closest('a,pre,code')) continue;
+      const parts = node.data.split(/(\[EV-\d+\])/g);
+      if (parts.length === 1) continue;
+      node.replaceWith(
+        ...parts.map((part, i) => {
+          const id = part.slice(1, -1);
+          if (i % 2 === 0 || !sourceIds.includes(id)) return part;
+          const button = document.createElement('button');
+          button.className = 'ev-inline';
+          button.dataset.source = id;
+          button.textContent = part;
+          return button;
+        }),
+      );
+    }
+    return template.innerHTML;
+  }, [text, sourceIds]);
 
-  return <div className="md" dangerouslySetInnerHTML={{ __html: html }} />;
+  const preview = (event: React.SyntheticEvent) => {
+    const el = event.target as HTMLElement;
+    if (el.dataset.source) onPreview?.(el.dataset.source, el);
+  };
+  return (
+    <div
+      className="md"
+      onMouseOver={preview}
+      onFocus={preview}
+      onMouseOut={onLeave}
+      onBlur={onLeave}
+      onClick={(e) => {
+        const id = (e.target as HTMLElement).dataset.source;
+        if (id) onSource?.(id);
+      }}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
 }

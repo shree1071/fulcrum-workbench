@@ -163,15 +163,20 @@ func (s *Service) recordSlackQA(incidentID, user, question, answer string) {
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	rec, ok := s.incidents[incidentID]
 	if !ok || rec.SlackCard == nil {
+		s.mu.Unlock()
 		return
 	}
+	if question != "" {
+		rec.SlackCard.ThreadReplies = append(rec.SlackCard.ThreadReplies,
+			SlackThreadReply{ID: newRandID("msg"), Author: user, Role: "engineer", Text: redact.Secrets(question), Timestamp: now})
+	}
 	rec.SlackCard.ThreadReplies = append(rec.SlackCard.ThreadReplies,
-		SlackThreadReply{ID: newRandID("msg"), Author: user, Role: "engineer", Text: question, Timestamp: now},
-		SlackThreadReply{ID: newRandID("msg"), Author: "Fulcrum", Role: "fulcrum", Text: answer, Timestamp: now},
-	)
+		SlackThreadReply{ID: newRandID("msg"), Author: "Fulcrum", Role: "fulcrum", Text: redact.Secrets(answer), Timestamp: now})
+	updated := cloneIncident(rec)
+	s.mu.Unlock()
+	s.emit("slack_updated", incidentID, updated)
 }
 
 func truncateSlackText(s string, max int) string {

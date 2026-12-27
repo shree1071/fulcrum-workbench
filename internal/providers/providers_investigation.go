@@ -74,15 +74,16 @@ type PullSummary struct {
 
 // Investigation is the structured output contract of an investigation.
 type Investigation struct {
-	Title      string
-	RootCauses []Hypothesis
-	Changes    []Change
-	Unresolved []string // honest: what the agent could not determine
-	Verdict    Verdict  // model-classified actionability; "" when the model omitted it (rendered nowhere)
-	RuledOut   []string // hypotheses considered and rejected, one line each with the disproving evidence
-	DataGaps   []string // signals that could not be obtained (tool errors, missing metrics, truncation) — a data limitation, not a question for a human
-	Confidence float64
-	Grounding  *EvidenceGrounding `json:"grounding,omitempty"` // server-computed rollup across surviving RootCauses; nil when unmeasured
+	WorkbenchID string `json:"-"` // Runtime-only correlation for workbench notification threads.
+	Title       string
+	RootCauses  []Hypothesis
+	Changes     []Change
+	Unresolved  []string // honest: what the agent could not determine
+	Verdict     Verdict  // model-classified actionability; "" when the model omitted it (rendered nowhere)
+	RuledOut    []string // hypotheses considered and rejected, one line each with the disproving evidence
+	DataGaps    []string // signals that could not be obtained (tool errors, missing metrics, truncation) — a data limitation, not a question for a human
+	Confidence  float64
+	Grounding   *EvidenceGrounding `json:"grounding,omitempty"` // server-computed rollup across surviving RootCauses; nil when unmeasured
 	// Resolutions are the fixes Fulcrum verified after merge. Set by Fulcrum at
 	// runtime, never by the model.
 	Resolutions []AppliedResolution

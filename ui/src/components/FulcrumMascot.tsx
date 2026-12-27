@@ -131,11 +131,24 @@ export function FulcrumMascotIcon({
       const vy = e.clientY - cy;
       const dx: -1 | 0 | 1 = vx > 36 ? 1 : vx < -36 ? -1 : 0;
       const dy: -1 | 0 | 1 = vy > 36 ? 1 : vy < -36 ? -1 : 0;
-      setGaze((prev) => ({ ...prev, dx, dy }));
+      setGaze(prev => prev.dx === dx && prev.dy === dy ? prev : { ...prev, dx, dy });
     };
     window.addEventListener('mousemove', onMove, { passive: true });
     return () => window.removeEventListener('mousemove', onMove);
   }, [trackMouse]);
+
+  useEffect(() => {
+    if (!trackMouse || size < 48 || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    let reopen: number;
+    const timer = window.setInterval(() => {
+      setGaze(prev => ({...prev, blink:true}));
+      reopen = window.setTimeout(() => setGaze(prev => ({...prev, blink:false})), 120);
+    }, 4600);
+    return () => {
+      window.clearInterval(timer);
+      window.clearTimeout(reopen);
+    };
+  }, [trackMouse, size]);
 
   const rows = useMemo(() => buildSpriteRows(gaze.dx, gaze.dy, gaze.blink), [gaze]);
 

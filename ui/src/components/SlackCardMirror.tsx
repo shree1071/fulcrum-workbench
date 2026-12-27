@@ -1,3 +1,5 @@
+import { deliveryLabel } from './IncidentDelivery';
+import { ThreadComposer } from './ThreadComposer';
 import { useState } from 'react';
 import {
   BellOff,
@@ -23,9 +25,10 @@ interface Props {
     text?: string;
   }) => Promise<void>;
   busy: boolean;
+  onSynced: () => Promise<void>;
 }
 
-export function SlackCardMirror({ incident, onSlackAction, busy }: Props) {
+export function SlackCardMirror({ incident, onSlackAction, busy, onSynced }: Props) {
   const [replyText, setReplyText] = useState('@fulcrum ');
   const [silenceWindow, setSilenceWindow] = useState('1h');
   const card = incident.slack_card;
@@ -47,7 +50,7 @@ export function SlackCardMirror({ incident, onSlackAction, busy }: Props) {
         <div className="flex items-center gap-2 text-[#d0d6e0]">
           <Hash className="h-4 w-4 text-[#5e6ad2]" />
           <span className="font-medium text-[#f7f8f8]">{card.channel}</span>
-          <span className="text-[#62666d]">ts:{card.message_ts}</span>
+          {card.thread_linked && <span className="text-[#8a8f98]">ts:{card.message_ts}</span>}
         </div>
         <div className="flex items-center gap-2">
           <span
@@ -57,11 +60,16 @@ export function SlackCardMirror({ incident, onSlackAction, busy }: Props) {
                 : 'bg-[#5e6ad2]/15 text-[#828fff]'
             }`}
           >
-            {card.delivered_live ? 'Delivered to Live Slack Webhook' : 'Interactive Block Kit Mirror'}
+            {deliveryLabel(incident)}
           </span>
         </div>
       </div>
 
+      <div className="linear-panel p-4 text-sm text-[#d0d6e0]">
+        <div className="mb-1 text-xs text-[#a6abb5]">Initial alert · {new Date(incident.started_at).toLocaleTimeString()}</div>
+        {card.alert_text || incident.alert_name + ' · ' + incident.namespace + '/' + incident.workload}
+        {card.result_status === 'failed' && <div className="mt-1 text-amber-300">Slack update incomplete. Review the investigation below.</div>}
+      </div>
       {/* Slack Block Kit Card */}
       <div className="linear-panel p-5">
         <div className="flex items-start gap-3">
@@ -267,6 +275,7 @@ export function SlackCardMirror({ incident, onSlackAction, busy }: Props) {
                   <p className="mt-1 whitespace-pre-wrap">{rep.text}</p>
                 </div>
               ))}
+              {card.thread_linked && <ThreadComposer key={card.message_ts} incident={incident} onSynced={onSynced} />}
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
@@ -292,7 +301,7 @@ export function SlackCardMirror({ incident, onSlackAction, busy }: Props) {
                   className="linear-btn-primary inline-flex items-center gap-1 px-3 py-1.5 text-xs disabled:opacity-50"
                 >
                   <Send className="h-3.5 w-3.5" />
-                  Reply
+                  Add local note
                 </button>
               </form>
             </div>

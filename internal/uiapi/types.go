@@ -101,6 +101,10 @@ type SlackThreadReply struct {
 
 // SlackCardState holds the Slack Block Kit card payload and interactive state.
 type SlackCardState struct {
+	AlertStatus   string             `json:"alert_status,omitempty"`
+	AlertText     string             `json:"alert_text,omitempty"`
+	ResultStatus  string             `json:"result_status,omitempty"`
+	ThreadLinked  bool               `json:"thread_linked,omitempty"`
 	Channel       string             `json:"channel"`
 	MessageTS     string             `json:"message_ts"`
 	DeliveredLive bool               `json:"delivered_live"`

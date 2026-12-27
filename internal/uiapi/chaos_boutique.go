@@ -4,9 +4,11 @@ package uiapi
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -16,14 +18,14 @@ import (
 // ChaosExperiment describes one reproducible Chaos Mesh (chaos-mesh.org/v1alpha1)
 // fault experiment targeting the Google Cloud Online Boutique microservices stack.
 type ChaosExperiment struct {
-	ID          string `json:"id"`
-	Kind        string `json:"kind"` // PodChaos | NetworkChaos | StressChaos | HTTPChaos | DNSChaos
-	Name        string `json:"name"`
-	Target      string `json:"target"`
-	OriginNode  string `json:"origin_node"`
-	Manifest    string `json:"manifest"`
-	Summary     string `json:"summary"`
-	CRDSnippet  string `json:"crd_snippet"`
+	ID         string `json:"id"`
+	Kind       string `json:"kind"` // PodChaos | NetworkChaos | StressChaos | HTTPChaos | DNSChaos
+	Name       string `json:"name"`
+	Target     string `json:"target"`
+	OriginNode string `json:"origin_node"`
+	Manifest   string `json:"manifest"`
+	Summary    string `json:"summary"`
+	CRDSnippet string `json:"crd_snippet"`
 }
 
 // BoutiqueChaosStatus reports the active Chaos Mesh state across the 9 Online Boutique services.
@@ -130,12 +132,12 @@ var boutiqueProfiles = []serviceProfile{
 }
 
 type boutiqueChaosState struct {
-	mu           sync.Mutex
-	activeFault  string
-	lastTick     time.Time
-	tickSeq      int
-	history      map[string][]ServiceBucket
-	events       []TelemetryEvent
+	mu          sync.Mutex
+	activeFault string
+	lastTick    time.Time
+	tickSeq     int
+	history     map[string][]ServiceBucket
+	events      []TelemetryEvent
 }
 
 func newBoutiqueChaosState() *boutiqueChaosState {
@@ -476,15 +478,15 @@ func (s *Service) InjectChaosFault(ctx context.Context, req DockerFaultRequest) 
 	}
 
 	if req.AutoTrigger && mode != "healthy" {
-		prompt := fmt.Sprintf("Chaos Mesh %s (%s) triggered on Online Boutique (%s) in namespace boutique: %s. Inspect Kubernetes/service telemetry, logs, and recent %s commits to diagnose root cause and propose a reversible recovery action.",
-			exp.Kind, exp.Manifest, exp.Target, exp.Summary, nonEmpty(s.githubRepo, "shree1071/online-boutique-chaos"))
+		prompt := fmt.Sprintf("Online Boutique service %s is degraded in namespace boutique: %s. Inspect Kubernetes readiness, Prometheus/Grafana metrics, logs, and recent %s commits to diagnose root cause and propose a reversible fix.",
+			exp.Target, exp.Summary, nonEmpty(s.githubRepo, "shree1071/online-boutique-chaos"))
 		inc, err := s.TriggerInvestigation(ctx, TriggerRequest{
-			AlertName:   fmt.Sprintf("ChaosMesh_%s_%s", exp.Kind, exp.OriginNode),
+			AlertName:   fmt.Sprintf("ServiceDegraded_%s", exp.OriginNode),
 			Namespace:   "boutique",
 			Workload:    exp.Target,
 			Severity:    "critical",
 			Prompt:      prompt,
-			ExtraAlerts: []string{"frontend:/cart/checkout=503", exp.Target + ":" + exp.Kind + "=active"},
+			ExtraAlerts: []string{"frontend:/cart/checkout=503", exp.Target + ":health=degraded"},
 		})
 		if err != nil {
 			res["trigger_error"] = err.Error()
@@ -495,8 +497,143 @@ func (s *Service) InjectChaosFault(ctx context.Context, req DockerFaultRequest) 
 	return res, nil
 }
 
+// activeChaosSummary captures one live Chaos Mesh CRD in the target namespace.
+type activeChaosSummary struct {
+	Kind        string `json:"kind"`
+	Name        string `json:"name"`
+	Phase       string `json:"phase,omitempty"`
+	AllInjected bool   `json:"all_injected"`
+	Terminating bool   `json:"terminating,omitempty"`
+}
+
+var (
+	liveChaosMu    sync.Mutex
+	liveChaosAt    time.Time
+	liveChaosItems []activeChaosSummary
+	liveChaosOK    bool
+)
+
+// liveActiveChaos queries kubectl for live Chaos Mesh CRDs with a short 5s cache.
+func liveActiveChaos(ctx context.Context) ([]activeChaosSummary, bool) {
+	liveChaosMu.Lock()
+	if !liveChaosAt.IsZero() && time.Since(liveChaosAt) < 10*time.Second {
+		items := append([]activeChaosSummary(nil), liveChaosItems...)
+		ok := liveChaosOK
+		liveChaosMu.Unlock()
+		return items, ok
+	}
+	liveChaosMu.Unlock()
+
+	ns := nonEmpty(strings.TrimSpace(os.Getenv("FULCRUM_GRAPH_NAMESPACE")), "boutique")
+	args := []string{"-n", ns, "get", "podchaos,networkchaos,stresschaos,httpchaos,dnschaos", "-o", "json", "--request-timeout=6s"}
+	if kctx := strings.TrimSpace(os.Getenv("FULCRUM_GRAPH_KUBE_CONTEXT")); kctx != "" {
+		args = append([]string{"--context", kctx}, args...)
+	}
+	qctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	raw, err := exec.CommandContext(qctx, "kubectl", args...).Output()
+	if err != nil {
+		liveChaosMu.Lock()
+		liveChaosAt = time.Now()
+		liveChaosOK = false
+		liveChaosItems = nil
+		liveChaosMu.Unlock()
+		return nil, false
+	}
+	var list struct {
+		Items []struct {
+			Kind     string `json:"kind"`
+			Metadata struct {
+				Name              string `json:"name"`
+				DeletionTimestamp string `json:"deletionTimestamp"`
+			} `json:"metadata"`
+			Status struct {
+				Conditions []struct {
+					Type   string `json:"type"`
+					Status string `json:"status"`
+				} `json:"conditions"`
+				Experiment struct {
+					DesiredPhase string `json:"desiredPhase"`
+				} `json:"experiment"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return nil, false
+	}
+	items := make([]activeChaosSummary, 0, len(list.Items))
+	for _, it := range list.Items {
+		injected := false
+		for _, c := range it.Status.Conditions {
+			if c.Type == "AllInjected" && strings.EqualFold(c.Status, "True") {
+				injected = true
+			}
+		}
+		items = append(items, activeChaosSummary{
+			Kind:        it.Kind,
+			Name:        it.Metadata.Name,
+			Phase:       it.Status.Experiment.DesiredPhase,
+			AllInjected: injected,
+			Terminating: it.Metadata.DeletionTimestamp != "",
+		})
+	}
+	liveChaosMu.Lock()
+	liveChaosAt = time.Now()
+	liveChaosOK = true
+	liveChaosItems = items
+	liveChaosMu.Unlock()
+	return append([]activeChaosSummary(nil), items...), true
+}
+
+func mapChaosCRDToFaultID(name string) string {
+	low := strings.ToLower(name)
+	switch {
+	case strings.Contains(low, "cpu-stress") || strings.Contains(low, "redis-cart"):
+		return "cpu-stress"
+	case strings.Contains(low, "pod-kill") || strings.Contains(low, "payment-pod"):
+		return "pod-kill"
+	case strings.Contains(low, "network-delay") || strings.Contains(low, "payment-delay"):
+		return "network-delay"
+	case strings.Contains(low, "shipping") && strings.Contains(low, "partition"):
+		return "partition"
+	case strings.Contains(low, "http-abort"):
+		return "http-abort"
+	case strings.Contains(low, "dns") || strings.Contains(low, "currency"):
+		return "dns-fail"
+	default:
+		return ""
+	}
+}
+
+// syncLiveChaosFault updates defaultBoutiqueChaos.activeFault from live Chaos Mesh CRDs
+// when a Kubernetes context is configured (cached for 5s so polling stays lightweight).
+func syncLiveChaosFault(ctx context.Context) ([]activeChaosSummary, bool) {
+	if strings.TrimSpace(os.Getenv("FULCRUM_GRAPH_KUBE_CONTEXT")) == "" {
+		return nil, false
+	}
+	items, reachable := liveActiveChaos(ctx)
+	if !reachable {
+		return nil, false
+	}
+	detected := "healthy"
+	for _, it := range items {
+		if it.Terminating || !it.AllInjected {
+			continue
+		}
+		if fid := mapChaosCRDToFaultID(it.Name); fid != "" {
+			detected = fid
+			break
+		}
+	}
+	defaultBoutiqueChaos.mu.Lock()
+	defaultBoutiqueChaos.activeFault = detected
+	defaultBoutiqueChaos.mu.Unlock()
+	return items, true
+}
+
 // GetBoutiqueChaosStatus summarizes Online Boutique + Chaos Mesh health and available experiments.
 func (s *Service) GetBoutiqueChaosStatus(ctx context.Context) BoutiqueChaosStatus {
+	_, reachable := syncLiveChaosFault(ctx)
 	svcs, _, _, active := defaultBoutiqueChaos.buildTopologySnapshot(nil)
 	totalRPS := 0.0
 	failing := 0
@@ -518,19 +655,20 @@ func (s *Service) GetBoutiqueChaosStatus(ctx context.Context) BoutiqueChaosStatu
 	}
 	exp, _ := experimentByID(active)
 	return BoutiqueChaosStatus{
-		Namespace:     "boutique",
-		Repo:          nonEmpty(s.githubRepo, "shree1071/online-boutique-chaos"),
-		ActiveFault:   active,
-		ActiveCRD:     exp.Manifest,
-		ActiveKind:    exp.Kind,
-		TargetService: exp.Target,
-		Healthy:       active == "healthy" || active == "",
-		TotalRPS:      math.Round(totalRPS*10) / 10,
-		FailingCount:  failing,
-		OriginService: origin,
-		WorstService:  worstSvc,
-		WorstErrorPct: worstPct,
-		Experiments:   append([]ChaosExperiment(nil), boutiqueChaosCatalog...),
-		CheckedAt:     time.Now().UTC().Format(time.RFC3339),
+		Namespace:        nonEmpty(strings.TrimSpace(os.Getenv("FULCRUM_GRAPH_NAMESPACE")), "boutique"),
+		Repo:             nonEmpty(s.githubRepo, "shree1071/online-boutique-chaos"),
+		ClusterReachable: reachable,
+		ActiveFault:      active,
+		ActiveCRD:        exp.Manifest,
+		ActiveKind:       exp.Kind,
+		TargetService:    exp.Target,
+		Healthy:          active == "healthy" || active == "",
+		TotalRPS:         math.Round(totalRPS*10) / 10,
+		FailingCount:     failing,
+		OriginService:    origin,
+		WorstService:     worstSvc,
+		WorstErrorPct:    worstPct,
+		Experiments:      append([]ChaosExperiment(nil), boutiqueChaosCatalog...),
+		CheckedAt:        time.Now().UTC().Format(time.RFC3339),
 	}
 }

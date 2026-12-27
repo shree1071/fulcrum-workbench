@@ -1,0 +1,327 @@
+.ip {
+  margin: 16px 0;
+  border: 1px solid #31323c;
+  border-radius: 14px;
+  background: #111217;
+  color: #aeb1bf;
+  font-size: 12px;
+  min-width: 0;
+  overflow: hidden;
+  line-height: 1.55;
+}
+.ip-top,
+.ip-observation,
+.ip-bottom,
+.ip summary,
+.ip .ip-replay,
+.ip-bottom button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.ip-top,
+.ip-observation,
+.ip-bottom,
+.ip-warning {
+  padding: 10px 16px;
+}
+.ip strong {
+  color: #f2f3f8;
+  font-weight: 550;
+}
+.ip-top strong {
+  font-size: 14px;
+}
+.ip .ip-replay,
+.ip-bottom button {
+  border: 1px solid #414151;
+  background: #242431;
+  border-radius: 7px;
+  padding: 5px 10px;
+  color: #dddfff;
+  font-size: 12px;
+}
+.ip .ip-replay {
+  margin-left: auto;
+}
+.ip-track {
+  display: flex;
+  justify-content: safe center;
+  overflow-x: auto;
+  padding: 18px 15px;
+  scrollbar-width: thin;
+  background: radial-gradient(#2a293a 1px, transparent 1px) 0 0/15px 15px #0b0c11;
+  border-block: 1px solid #292a34;
+}
+.ip-segment,
+.ip-wire {
+  display: flex;
+  align-items: center;
+}
+.ip-wire {
+  width: clamp(32px, 4vw, 68px);
+  position: relative;
+  height: 2px;
+  background: #464a63;
+  color: #a8acc7;
+}
+.ip-wire svg {
+  position: absolute;
+  right: -2px;
+}
+.ip-wire:before {
+  content: '';
+  position: absolute;
+  height: 5px;
+  width: 5px;
+  background: #b4adff;
+  box-shadow: 0 0 8px #afadff;
+  border-radius: 50%;
+}
+@keyframes ip-flow {
+  from {
+    left: 0;
+  }
+  to {
+    left: 84%;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ip-wire:before {
+    animation: ip-flow 2.1s linear infinite;
+  }
+}
+.ip .ip-node {
+  --signal: #abaec0;
+  display: grid;
+  gap: 9px;
+  width: clamp(133px, 15vw, 192px);
+  padding: 12px 14px;
+  background: #181921;
+  border: 1px solid #393945;
+  border-radius: 11px;
+  text-align: left;
+}
+.ip .ip-node:is([data-health='up'], [data-health='healthy']) {
+  --signal: #60dfba;
+}
+.ip .ip-node[data-health='down'] {
+  --signal: #ff768b;
+  background: #29171e;
+}
+.ip .ip-node[data-health='degraded'] {
+  --signal: #ffbe64;
+  background: #241e18;
+}
+.ip .ip-node:hover,
+.ip .ip-node[aria-pressed='true'] {
+  border-color: var(--signal);
+  box-shadow: 0 0 20px color-mix(in srgb, var(--signal) 12%, transparent);
+}
+.ip-node span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--signal);
+  font-size: 12px;
+}
+.ip-node strong {
+  font-size: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ip-node i {
+  height: 7px;
+  width: 7px;
+  background: var(--signal);
+  border-radius: 50%;
+  flex: none;
+}
+.ip-node svg {
+  flex: none;
+}
+.ip-node span:last-child svg {
+  width: 42%;
+  min-width: 0;
+  max-width: 64px;
+  height: 20px;
+  margin-left: auto;
+  flex-shrink: 1;
+}
+.ip-observation {
+  color: #d5d7e4;
+  overflow-wrap: anywhere;
+}
+.ip-observation > svg {
+  color: #afa8ff;
+}
+.ip-reason {
+  margin-left: auto;
+  color: #a3a5b8;
+}
+.ip-bottom {
+  align-items: start;
+  justify-content: space-between;
+  border-top: 1px solid #292a34;
+}
+.ip summary {
+  color: #c1bcff;
+  cursor: pointer;
+  list-style: none;
+}
+.ip details[open] {
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+.ip details[open] > summary {
+  margin-bottom: 7px;
+}
+.ip ol {
+  list-style: decimal;
+  margin: 6px 0 8px 22px;
+}
+.ip-warning {
+  color: #ffcd85;
+}
+@media (max-width: 600px) {
+  .ip .ip-replay {
+    margin-left: 0;
+  }
+  .ip-track {
+    display: grid;
+    gap: 0;
+    justify-content: stretch;
+    max-height: 285px;
+    overflow: auto;
+  }
+  .ip-segment {
+    flex-direction: column;
+  }
+  .ip .ip-node {
+    width: 100%;
+    display: flex;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 8px 10px;
+  }
+  .ip-node span:last-child svg {
+    display: none;
+  }
+  .ip-node span:last-child {
+    flex: none;
+  }
+  .ip-wire {
+    transform: rotate(90deg);
+    width: 16px;
+    margin: 7px;
+  }
+  .ip-reason {
+    margin: 0;
+  }
+}
+
+.sg .sg-panel > .ip {
+  margin: 10px 14px 16px;
+}
+.ip .ip-node[aria-pressed='true'] {
+  outline: 1px solid var(--signal);
+  outline-offset: 2px;
+}
+
+.ip-sources {
+  padding: 0 16px 12px;
+  overflow-wrap: anywhere;
+}
+.ip-branch,
+.ip-link,
+.ip-sources .ip-branch button,
+.ip-readings a {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+.ip-branch {
+  margin-bottom: 8px;
+}
+.ip-branch > span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #c1c5d7;
+  font-weight: 500;
+}
+.ip-branch > span:after {
+  content: '';
+  width: 22px;
+  height: 1px;
+  background: #535976;
+}
+.ip .ip-sources button {
+  border: 1px solid #343641;
+  border-radius: 8px;
+  background: #1b1d26;
+  padding: 5px 9px;
+  color: #e6e8f1;
+  font-size: 12px;
+  min-height: 0;
+  height: auto;
+  cursor: pointer;
+}
+.ip .ip-sources button:hover,
+.ip .ip-sources button[aria-expanded='true'] {
+  background: #272a41;
+  border-color: #828fff;
+}
+.ip-sources svg,
+.ip-readings a {
+  color: #aab2ff;
+}
+.ip-sources small {
+  font-size: 11px;
+  color: #aab2ff;
+}
+.ip-sources
+  small:is(
+    [data-state='Observed'],
+    [data-state='Connected'],
+    [data-state='Reachable'],
+    [data-state='Delivered']
+  ) {
+  color: #6fdfb1;
+}
+.ip-sources small:is([data-state='Failed'], [data-state='Unreachable']) {
+  color: #ff8585;
+}
+.ip-sources small:is([data-state='Declared'], [data-state='No\ data'], [data-state='Simulated']) {
+  color: #ffcd85;
+}
+.ip-readings {
+  border-left: 2px solid #828fff;
+  padding: 9px 12px;
+  background: #191b24;
+  margin: 8px 0;
+}
+.ip-readings a {
+  display: inline-flex;
+  margin-left: 10px;
+}
+.ip-readings time {
+  color: #9a9eac;
+}
+.ip-link {
+  padding: 7px 0;
+  border-bottom: 1px solid #292b35;
+  margin-bottom: 5px;
+}
+.ip-link button {
+  margin-left: auto;
+}
+.ip-sources summary {
+  width: fit-content;
+  cursor: pointer;
+}

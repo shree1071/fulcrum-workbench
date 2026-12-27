@@ -2,10 +2,17 @@ name: fulcrum-ecommerce
 
 services:
   redis:
+    mem_limit: 96m
+    cpus: 0.25
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
     image: redis:7-alpine
     container_name: fulcrum-redis
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -13,6 +20,13 @@ services:
       retries: 5
 
   checkout-api:
+    mem_limit: 160m
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
     build: ./checkout-api
     container_name: fulcrum-checkout-api
     environment:
@@ -22,18 +36,25 @@ services:
       APP_VERSION: "v2.4.1"
       INITIAL_FAULT: "healthy"
     ports:
-      - "4000:4000"
+      - "127.0.0.1:4000:4000"
     depends_on:
       redis:
         condition: service_healthy
 
   storefront:
+    mem_limit: 128m
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
     build: ./storefront
     container_name: fulcrum-storefront
     environment:
       PORT: "3000"
       CHECKOUT_URL: http://checkout-api:4000
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       - checkout-api

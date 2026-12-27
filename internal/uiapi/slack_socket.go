@@ -9,15 +9,18 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/net/websocket"
 
 	ghforge "github.com/shree1071/fulcrum/internal/forge/github"
 	"github.com/shree1071/fulcrum/internal/httpx"
+	"github.com/shree1071/fulcrum/internal/notify"
 	"github.com/shree1071/fulcrum/internal/providers"
 	"github.com/shree1071/fulcrum/internal/redact"
 	"github.com/shree1071/fulcrum/internal/slackcard"
@@ -43,26 +46,15 @@ func (w *workbenchThreadSink) Register(_transport, rootTS, channel string, inv p
 	if w.svc.slackThreads == nil {
 		w.svc.slackThreads = make(map[string]string)
 	}
-	// Match newest incident with matching trigger key or title. The incident
-	// record may not exist yet (Register fires during Deliver, before the
-	// caller assigns the SlackCard), so always record the thread mapping and
-	// stash the real ts/channel for the card assignment to pick up.
-	var matchedID string
-	for _, id := range w.svc.order {
-		rec := w.svc.incidents[id]
-		if rec == nil {
-			continue
-		}
-		if (inv.TriggerKey != "" && rec.TriggerKey == inv.TriggerKey) || rec.Title == inv.Title {
-			matchedID = id
-			break
-		}
-	}
-	if matchedID == "" && len(w.svc.order) > 0 {
-		matchedID = w.svc.order[0]
-	}
-	if matchedID == "" {
+	matchedID := inv.WorkbenchID
+	if matchedID == "" || w.svc.incidents[matchedID] == nil {
 		return
+	}
+	for ts, meta := range w.svc.slackThreadMeta {
+		if meta.incidentID == matchedID {
+			delete(w.svc.slackThreadMeta, ts)
+			delete(w.svc.slackThreads, ts)
+		}
 	}
 	w.svc.slackThreads[rootTS] = matchedID
 	w.svc.slackThreadMeta[rootTS] = slackThreadInfo{channel: channel, incidentID: matchedID}
@@ -72,6 +64,7 @@ func (w *workbenchThreadSink) Register(_transport, rootTS, channel string, inv p
 			rec.SlackCard.Channel = channel
 		}
 		rec.SlackCard.DeliveredLive = true
+		rec.SlackCard.ThreadLinked = true
 	}
 }
 
@@ -154,6 +147,91 @@ func (s *Service) postSlackReply(ctx context.Context, botToken string, payload m
 	if err := slackPostJSON(ctx, botToken, "chat.postMessage", payload); err != nil {
 		s.log.Warn("slack reply post failed", "err", err)
 	}
+}
+
+// updateSlackMessage edits an existing Slack card in place (chat.update), matching
+// Aurora's single evolving incident card pattern instead of spamming new messages.
+func (s *Service) updateSlackMessage(ctx context.Context, botToken, ch, ts, text string) {
+	if botToken == "" || ch == "" || ts == "" {
+		return
+	}
+	if err := slackPostJSON(ctx, botToken, "chat.update", map[string]any{
+		"channel": ch,
+		"ts":      ts,
+		"text":    text,
+	}); err != nil {
+		s.log.Warn("slack chat.update failed", "err", err)
+	}
+}
+
+// fetchSlackThreadContext loads recent replies in an incident thread via
+// conversations.replies so Lory answers with full thread context (Aurora pattern).
+func fetchSlackThreadContext(ctx context.Context, botToken, ch, threadTS string) string {
+	if botToken == "" || ch == "" || threadTS == "" {
+		return ""
+	}
+	u := slackAPIBase + "/conversations.replies?channel=" + url.QueryEscape(ch) + "&ts=" + url.QueryEscape(threadTS) + "&limit=10"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("Authorization", "Bearer "+botToken)
+	resp, err := httpx.SecureClient(6 * time.Second).Do(req)
+	if err != nil {
+		return ""
+	}
+	defer func() { httpx.Drain(resp.Body); _ = resp.Body.Close() }()
+	var payload struct {
+		OK       bool `json:"ok"`
+		Messages []struct {
+			User  string `json:"user"`
+			BotID string `json:"bot_id"`
+			Text  string `json:"text"`
+		} `json:"messages"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 32<<10)).Decode(&payload) != nil || !payload.OK || len(payload.Messages) <= 1 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Prior Slack thread context:\n")
+	for _, m := range payload.Messages {
+		who := m.User
+		if m.BotID != "" {
+			who = "Fulcrum"
+		}
+		line := strings.TrimSpace(m.Text)
+		if line == "" {
+			continue
+		}
+		fmt.Fprintf(&b, "- %s: %s\n", nonEmpty(who, "user"), trimRunes(line, 240))
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func postSlackResponseURL(ctx context.Context, responseURL, text string) bool {
+	if strings.TrimSpace(responseURL) == "" {
+		return false
+	}
+	body, err := json.Marshal(map[string]any{
+		"text":             text,
+		"replace_original": false,
+		"response_type":    "in_channel",
+	})
+	if err != nil {
+		return false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, responseURL, bytes.NewReader(body))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := httpx.SecureClient(6 * time.Second).Do(req)
+	if err != nil {
+		return false
+	}
+	httpx.Drain(resp.Body)
+	_ = resp.Body.Close()
+	return resp.StatusCode/100 == 2
 }
 
 // StartSlackSocketMode connects to Slack Socket Mode (apps.connections.open) using
@@ -280,7 +358,8 @@ func (s *Service) handleSocketInteractive(ctx context.Context, botToken string, 
 		Container struct {
 			MessageTS string `json:"message_ts"`
 		} `json:"container"`
-		Actions []struct {
+		ResponseURL string `json:"response_url"`
+		Actions     []struct {
 			ActionID       string `json:"action_id"`
 			BlockID        string `json:"block_id"`
 			Value          string `json:"value"`
@@ -298,14 +377,15 @@ func (s *Service) handleSocketInteractive(ctx context.Context, botToken string, 
 	ts := p.Container.MessageTS
 
 	reply := func(text string) {
-		if ch == "" || ts == "" {
+		if ch != "" && ts != "" {
+			s.postSlackReply(ctx, botToken, map[string]any{
+				"channel":   ch,
+				"thread_ts": ts,
+				"text":      text,
+			})
 			return
 		}
-		s.postSlackReply(ctx, botToken, map[string]any{
-			"channel":   ch,
-			"thread_ts": ts,
-			"text":      text,
-		})
+		_ = postSlackResponseURL(ctx, p.ResponseURL, text)
 	}
 
 	switch act.ActionID {
@@ -399,9 +479,13 @@ func (s *Service) handleSocketEvent(ctx context.Context, botToken, defaultChanne
 	question := stripSlackMention(e.Text)
 	lower := strings.ToLower(question)
 
-	// Reply inside an incident thread: handle explicit PR push or capture the note & answer.
+	// Reply inside an incident thread: handle explicit PR push/merge or capture full thread context & answer.
 	if e.ThreadTS != "" {
-		if incID := s.incidentByThreadOrTrigger(e.ThreadTS, ""); incID != "" {
+		if incID, accept := s.acceptThreadMessage(ch, e.ThreadTS, e.TS); accept {
+			if isMergePRPhrase(lower) {
+				s.handleSlackOpenAndMerge(ctx, botToken, ch, e.ThreadTS, incID, user, isSendPRPhrase(lower))
+				return
+			}
 			if isSendPRPhrase(lower) {
 				rec, err := s.SendIncidentPRToGitHub(ctx, incID, "slack:"+user)
 				if err != nil {
@@ -414,7 +498,7 @@ func (s *Service) handleSocketEvent(ctx context.Context, botToken, defaultChanne
 					s.postSlackReply(ctx, botToken, map[string]any{
 						"channel":   ch,
 						"thread_ts": e.ThreadTS,
-						"text":      fmt.Sprintf("✅ Opened live GitHub PR #%d: %s", rec.PullRequest.Number, rec.PullRequest.URL),
+						"text":      fmt.Sprintf("✅ Opened live GitHub PR #%d (`app/fulcrum-sre`): %s", rec.PullRequest.Number, rec.PullRequest.URL),
 					})
 				}
 				return
@@ -425,20 +509,32 @@ func (s *Service) handleSocketEvent(ctx context.Context, botToken, defaultChanne
 				User:       user,
 				Text:       e.Text,
 			})
+			threadCtx := fetchSlackThreadContext(ctx, botToken, ch, e.ThreadTS)
+			qWithCtx := question
+			if threadCtx != "" {
+				qWithCtx = threadCtx + "\n\nLatest question: " + question
+			}
 			rec, _ := s.GetIncident(incID)
-			answer := s.AnswerSlackQuestion(ctx, question, rec)
-			s.recordSlackQA(incID, user, question, answer)
-			s.postSlackReply(ctx, botToken, map[string]any{
+			answer := s.AnswerSlackQuestion(ctx, qWithCtx, rec)
+			if err := slackPostJSON(ctx, botToken, "chat.postMessage", map[string]any{
 				"channel":   ch,
 				"thread_ts": e.ThreadTS,
 				"text":      answer,
-			})
-			return
+			}); err != nil {
+				answer = "Slack delivery failed. " + err.Error()
+			}
+			s.recordSlackQA(incID, user, "", answer)
 		}
+		return
 	}
 
 	// Channel-level messages need an explicit @mention; DMs are always answered.
 	if e.Type != "app_mention" && !isDM {
+		return
+	}
+
+	if isMergePRPhrase(lower) {
+		s.handleSlackOpenAndMerge(ctx, botToken, ch, threadRoot, "", user, isSendPRPhrase(lower))
 		return
 	}
 
@@ -448,7 +544,7 @@ func (s *Service) handleSocketEvent(ctx context.Context, botToken, defaultChanne
 		if err != nil {
 			msg = fmt.Sprintf("⚠️ Could not open GitHub PR: %s", err.Error())
 		} else if rec != nil && rec.PullRequest != nil {
-			msg = fmt.Sprintf("🐙 Opened live GitHub PR #%d for `%s`:\n%s", rec.PullRequest.Number, rec.Title, rec.PullRequest.URL)
+			msg = fmt.Sprintf("🐙 Opened live GitHub PR #%d (`app/fulcrum-sre`) for `%s`:\n%s", rec.PullRequest.Number, rec.Title, rec.PullRequest.URL)
 		}
 		s.postSlackReply(ctx, botToken, map[string]any{
 			"channel":   ch,
@@ -458,29 +554,34 @@ func (s *Service) handleSocketEvent(ctx context.Context, botToken, defaultChanne
 		return
 	}
 
-	// Guarded recovery verbs still require the Approve button on the card.
+	// Guarded recovery verbs still require the Approve button or explicit PR merge.
 	if strings.Contains(lower, "fix") || strings.Contains(lower, "recover") || strings.Contains(lower, "restart") {
 		s.postSlackReply(ctx, botToken, map[string]any{
 			"channel":   ch,
 			"thread_ts": threadRoot,
-			"text":      "🛡️ Guarded human-in-the-loop rule: please click **Approve** on the incident card (or inspect Dry-Run in the Fulcrum Dashboard) before any recovery runs. I can still answer questions about the project right here.",
+			"text":      "🛡️ Guarded human-in-the-loop rule: say `open a pr and merge it` (or click **Approve** in the Fulcrum Dashboard) before any recovery runs. I can still answer questions right here.",
 		})
 		return
 	}
 
 	// Explicit investigation request: "@fulcrum investigate …" / "run investigation".
 	if strings.Contains(lower, "investigate") || strings.Contains(lower, "investigation") {
+		ns := nonEmpty(strings.TrimSpace(os.Getenv("FULCRUM_GRAPH_NAMESPACE")), dockerNamespace)
+		workload := "checkout-api"
+		if strings.TrimSpace(os.Getenv("FULCRUM_GRAPH_KUBE_CONTEXT")) != "" {
+			workload = "currencyservice"
+		}
 		s.postSlackReply(ctx, botToken, map[string]any{
 			"channel":   ch,
 			"thread_ts": threadRoot,
-			"text":      "🔎 Fulcrum is running an investigation over live Docker logs, containers, and recent changes…",
+			"text":      fmt.Sprintf("🔎 Fulcrum is investigating `%s/%s` over live Kubernetes, Prometheus/Grafana metrics, and recent commits…", ns, workload),
 		})
 		_, _ = s.TriggerInvestigation(ctx, TriggerRequest{
 			AlertName: "SlackTriggeredInvestigation",
-			Namespace: dockerNamespace,
-			Workload:  "checkout-api",
+			Namespace: ns,
+			Workload:  workload,
 			Severity:  "critical",
-			Prompt:    fmt.Sprintf("Slack mention request: %q. Inspect Docker logs, container status, and recent changes.", question),
+			Prompt:    fmt.Sprintf("Slack mention request: %q. Inspect live readiness, Prometheus/Grafana metrics, logs, and recent changes.", question),
 		})
 		return
 	}
@@ -491,6 +592,53 @@ func (s *Service) handleSocketEvent(ctx context.Context, botToken, defaultChanne
 		"channel":   ch,
 		"thread_ts": threadRoot,
 		"text":      answer,
+	})
+}
+
+func isMergePRPhrase(lower string) bool {
+	return strings.Contains(lower, "merge pr") ||
+		strings.Contains(lower, "merge the pr") ||
+		strings.Contains(lower, "merge it") ||
+		strings.Contains(lower, "merge fix")
+}
+
+func (s *Service) handleSlackOpenAndMerge(ctx context.Context, botToken, ch, threadTS, incID, user string, openFirst bool) {
+	var prNum int
+	var prURL string
+	if openFirst {
+		rec, err := s.SendIncidentPRToGitHub(ctx, incID, "slack:"+user)
+		if err != nil {
+			s.postSlackReply(ctx, botToken, map[string]any{"channel": ch, "thread_ts": threadTS, "text": "⚠️ Could not open PR: " + err.Error()})
+			return
+		}
+		if rec != nil && rec.PullRequest != nil {
+			prNum = rec.PullRequest.Number
+			prURL = rec.PullRequest.URL
+		}
+	}
+	if prNum <= 0 {
+		s.mu.RLock()
+		for _, id := range s.order {
+			if r := s.incidents[id]; r != nil && r.PullRequest != nil && r.PullRequest.State == "open" && r.PullRequest.Number > 0 {
+				prNum = r.PullRequest.Number
+				prURL = r.PullRequest.URL
+				break
+			}
+		}
+		s.mu.RUnlock()
+	}
+	if prNum <= 0 {
+		s.postSlackReply(ctx, botToken, map[string]any{"channel": ch, "thread_ts": threadTS, "text": "⚠️ No open PR found — say `open a pr and merge it` to create & merge one."})
+		return
+	}
+	if _, err := s.MergePR(ctx, prNum, "slack:"+user); err != nil {
+		s.postSlackReply(ctx, botToken, map[string]any{"channel": ch, "thread_ts": threadTS, "text": fmt.Sprintf("⚠️ Failed to merge PR #%d: %s", prNum, err.Error())})
+		return
+	}
+	s.postSlackReply(ctx, botToken, map[string]any{
+		"channel":   ch,
+		"thread_ts": threadTS,
+		"text":      fmt.Sprintf("✅ Opened & merged PR #%d (`app/fulcrum-sre`), updated Learning Loop KB, and recovered Online Boutique!\n%s", prNum, prURL),
 	})
 }
 
@@ -538,6 +686,7 @@ func (s *Service) GetSlackActivity(ctx context.Context) SlackActivitySnapshot {
 	s.mu.RLock()
 	repo := s.githubRepo
 	forge := s.githubForge
+	slack, _ := notify.SplitSlack(s.liveNotifier)
 	var localMsgs []SlackChannelMessage
 	for _, id := range s.order {
 		rec := s.incidents[id]
@@ -546,11 +695,11 @@ func (s *Service) GetSlackActivity(ctx context.Context) SlackActivitySnapshot {
 		}
 		localMsgs = append(localMsgs, SlackChannelMessage{
 			TS:        rec.SlackCard.MessageTS,
-			Timestamp: nonEmpty(rec.CompletedAt, rec.StartedAt),
+			Timestamp: rec.StartedAt,
 			Author:    "Fulcrum APP",
 			IsBot:     true,
 			Channel:   rec.SlackCard.Channel,
-			Text:      fmt.Sprintf("[%s] %s (confidence %.0f%%)", rec.AlertName, rec.Title, rec.Confidence*100),
+			Text:      nonEmpty(rec.SlackCard.AlertText, rec.Title),
 			Source:    "local_card",
 		})
 		for _, rep := range rec.SlackCard.ThreadReplies {
@@ -558,7 +707,7 @@ func (s *Service) GetSlackActivity(ctx context.Context) SlackActivitySnapshot {
 				TS:        rep.ID,
 				Timestamp: rep.Timestamp,
 				Author:    rep.Author,
-				IsBot:     rep.Role == "fulcrum" || rep.Role == "fulcrum",
+				IsBot:     rep.Role == "fulcrum",
 				Channel:   rec.SlackCard.Channel,
 				Text:      rep.Text,
 				Source:    "local_thread",
@@ -569,25 +718,43 @@ func (s *Service) GetSlackActivity(ctx context.Context) SlackActivitySnapshot {
 
 	out := SlackActivitySnapshot{
 		Channel:      nonEmpty(channel, "#sre-incidents"),
-		SlackLive:    s.liveNotifier != nil,
+		SlackLive:    slack != nil,
 		Messages:     []SlackChannelMessage{},
 		GitHubRepo:   repo,
 		PullRequests: []ghforge.RepoPullSummary{},
 	}
 
+	var wg sync.WaitGroup
+	var liveMsgs []SlackChannelMessage
+	var repoPRs []ghforge.RepoPullSummary
 	if botToken != "" && channel != "" {
-		if liveMsgs, err := fetchSlackChannelHistory(ctx, botToken, channel); err == nil {
-			out.Messages = append(out.Messages, liveMsgs...)
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if msgs, err := fetchSlackChannelHistory(ctx, botToken, channel); err == nil {
+				liveMsgs = msgs
+			} else if s.log != nil {
+				s.log.Warn("slack history fetch failed", "channel", channel, "err", err)
+			}
+		}()
 	}
-	if len(out.Messages) == 0 {
+	if lister, ok := forge.(githubPRLister); ok && repo != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if prs, err := lister.ListRepoPullRequests(ctx, repo, 10); err == nil {
+				repoPRs = prs
+			}
+		}()
+	}
+	wg.Wait()
+	if len(liveMsgs) > 0 {
+		out.Messages = append(out.Messages, liveMsgs...)
+	} else {
 		out.Messages = localMsgs
 	}
-
-	if lister, ok := forge.(githubPRLister); ok && repo != "" {
-		if prs, err := lister.ListRepoPullRequests(ctx, repo, 10); err == nil {
-			out.PullRequests = prs
-		}
+	if len(repoPRs) > 0 {
+		out.PullRequests = repoPRs
 	}
 	return out
 }

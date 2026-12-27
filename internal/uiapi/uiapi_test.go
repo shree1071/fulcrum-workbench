@@ -224,8 +224,8 @@ func TestHTTPHandlerAndBaselineComparison(t *testing.T) {
 	if report.TotalScenarios != 14 {
 		t.Fatalf("expected 14 documented scenarios, got %d", report.TotalScenarios)
 	}
-	if report.fulcrumAccuracy <= report.BaselineAccuracy {
-		t.Fatalf("expected fulcrum accuracy (%.2f) > baseline (%.2f)", report.fulcrumAccuracy, report.BaselineAccuracy)
+	if report.FulcrumAccuracy <= report.BaselineAccuracy {
+		t.Fatalf("expected fulcrum accuracy (%.2f) > baseline (%.2f)", report.FulcrumAccuracy, report.BaselineAccuracy)
 	}
 }
 

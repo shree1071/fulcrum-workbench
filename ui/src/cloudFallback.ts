@@ -1,10 +1,10 @@
+import { readLibrary, writeLibrary, procedureSteps } from './runbookLibrary';
 import type {
   ActionView,
   AuditEntry,
   BoutiqueChaosStatus,
   CatalogEntryView,
   ChaosExperiment,
-  ChatAgentResult,
   ComposioConnectResult,
   ComposioStatus,
   ConnectorView,
@@ -14,6 +14,7 @@ import type {
   IncidentRecord,
   MCPCallResult,
   MCPServerView,
+  RunbookCheck,
   RunbookEntry,
   ScenarioSpec,
   ServiceEdge,
@@ -96,6 +97,20 @@ const SCENARIOS: ScenarioSpec[] = [
     fault_injection_cmd: 'kubectl apply -n boutique -f deploy/online-boutique-chaos/01-payment-pod-kill.yaml',
     known_root_cause: 'Commit 14d3432 set signingProfile=v9-missing & circuitBreakerEnabled=false alongside PodChaos kill.',
     expected_change_ref: '14d3432 (shree1071/online-boutique-chaos)',
+  },
+  {
+    id: 'redis-cart-cpu-stress',
+    name: 'Redis cart CPU saturation slows checkout',
+    category: 'dependency-outage',
+    severity: 'critical',
+    environment: 'sandbox',
+    namespace: 'boutique',
+    workload: 'redis-cart',
+    alert_name: 'ChaosMesh_StressChaos_inventory',
+    prompt: 'Investigate Redis CPU pressure and cart latency.',
+    fault_injection_cmd: 'kubectl apply -n boutique -f deploy/online-boutique-chaos/04-redis-cart-cpu-stress.yaml',
+    known_root_cause: 'StressChaos saturated redis-cart, delaying cart lookups and checkout.',
+    expected_change_ref: 'StressChaos/redis-cart-cpu-stress',
   },
   {
     id: 'online-boutique-checkout-network-delay',
@@ -470,10 +485,10 @@ let catalogEntries: CatalogEntryView[] = [
   },
 ];
 
-let seededRunbooks: RunbookEntry[] = [
+const seededRunbooks: RunbookEntry[] = [
   {
     id: 'rb-payment-signing',
-    title: 'PaymentService Signing Profile & Circuit Breaker Triage',
+    title: 'Payment signing failures',
     service: 'paymentservice',
     fault_pattern: 'signingProfile | CrashLoopBackOff | PodChaos',
     risk: 'Guarded',
@@ -487,8 +502,25 @@ let seededRunbooks: RunbookEntry[] = [
     updated_at: nowIso(),
   },
   {
+    id:'rb-checkout-delay',
+    title:'Checkout latency after a network change',
+    service:'checkoutservice', fault_pattern:'NetworkChaos | checkout timeout | p95', risk:'Guarded',author:'checkout-oncall',kind:'runbook',
+    content:'## Checkout latency\n1. Compare checkout p95 and errors with frontend and payment. Record the first spike.\n2. Check which routes the latest NetworkChaos rule targets. Compare its start time with the spike.\n3. Ask the incident lead to approve removal of the matching delay rule. Verify that checkout p95 returns to baseline and orders succeed.',
+    steps:[],updated_at:nowIso()
+  },
+  {
+    id:'rb-redis-pressure',title:'Redis saturation and slow carts',
+    service:'redis-cart',fault_pattern:'StressChaos | CPU | cart timeout',risk:'Guarded',author:'store-platform',kind:'runbook',
+    content:'## Redis saturation\n1. Compare cart and checkout error rates with Redis latency.\n2. Look for CPU throttling and a matching StressChaos experiment on redis-cart.\n3. Request approval to stop the experiment if the timing matches. Check that cart reads and checkout recover.',steps:[],updated_at:nowIso()
+  },
+  {
+    id:'rb-signal-check',title:'Locate the first failing service',service:'global',risk:'Safe',kind:'cookbook',
+    fault_pattern:'5xx | latency | upstream failure',author:'oncall-sre',updated_at:nowIso(),steps:[],
+    content:'## Trace the failure\n1. Open the service map and record the first failing dependency.\n2. Compare request rates, p95 and errors with its callers.\n3. Record the evidence and any missing signals before proposing a cause.'
+  },
+  {
     id: 'rb-currency-grpc',
-    title: 'CurrencyService :7000 gRPC Unavailable Recovery',
+    title: 'Currency gRPC connection failures',
     service: 'currencyservice',
     fault_pattern: 'could not retrieve currencies | dial tcp.*7000 | handlers.go:64',
     risk: 'Safe',
@@ -503,12 +535,12 @@ let seededRunbooks: RunbookEntry[] = [
   },
   {
     id: 'rb-missing-logs-503',
-    title: 'Degraded Investigation Under Missing Logs (503)',
+    title: 'Investigate missing logs (503)',
     service: 'global',
     fault_pattern: 'HTTP 503 | VictoriaLogs | data_gaps',
     risk: 'Safe',
     author: 'reliability-lead@team',
-    content: '## Steps\n1. Isolate HTTP 503 logging failures inside `data_gaps` rather than citing as app faults.\n2.Pivot immediately to `what_changed` + `query_metrics` + `kube_events`.\n3. Cap confidence honestly and surface explicit verification notes for the human operator.',
+    content: '## Steps\n1. Isolate HTTP 503 logging failures inside `data_gaps` rather than citing as app faults.\n2. Pivot immediately to `what_changed` + `query_metrics` + `kube_events`.\n3. Cap confidence honestly and surface explicit verification notes for the human operator.',
     steps: [
       'Record upstream 503 in data_gaps',
       'Cross-verify with Git diffs & PromQL metrics',
@@ -519,6 +551,7 @@ let seededRunbooks: RunbookEntry[] = [
 ];
 
 let activeChaosFault = 'healthy';
+let faultIncidentId='';
 let composioKey = '';
 
 const DEFAULT_SERVICES: ServiceTelemetry[] = [
@@ -549,6 +582,7 @@ const DEFAULT_EDGES: ServiceEdge[] = [
 const CHAOS_EXPERIMENTS: ChaosExperiment[] = [
   { id: 'pod-kill', kind: 'PodChaos', name: 'online-boutique-payment-pod-kill', target: 'paymentservice', origin_node: 'payment', manifest: '01-payment-pod-kill.yaml', summary: 'Terminates paymentservice pods & verifies origin isolation.', crd_snippet: 'kind: PodChaos\nspec:\n  action: pod-kill\n  selector:\n    labelSelectors:\n      app: paymentservice' },
   { id: 'currency-pod-failure', kind: 'PodChaos', name: 'online-boutique-currency-pod-failure', target: 'currencyservice', origin_node: 'currency', manifest: '07-currency-pod-failure.yaml', summary: 'Injects gRPC :7000 Unavailable cascade into frontend handlers.go:64.', crd_snippet: 'kind: PodChaos\nspec:\n  action: pod-failure\n  selector:\n    labelSelectors:\n      app: currencyservice' },
+  { id: 'cpu-stress', kind: 'StressChaos', name: 'redis-cart-cpu-stress', target: 'redis-cart', origin_node: 'inventory', manifest: '04-redis-cart-cpu-stress.yaml', summary: 'CPU pressure stalls Redis cart lookups.', crd_snippet: 'kind: StressChaos' },
   { id: 'network-delay', kind: 'NetworkChaos', name: 'online-boutique-frontend-currency-partition', target: 'checkoutservice', origin_node: 'checkout', manifest: '02-checkout-network-delay.yaml', summary: 'Injects 1500ms latency partition on checkout -> downstream RPCs.', crd_snippet: 'kind: NetworkChaos\nspec:\n  action: delay\n  delay:\n    latency: "1500ms"' },
   { id: 'http-abort', kind: 'HTTPChaos', name: 'online-boutique-frontend-http-abort', target: 'frontend', origin_node: 'frontend', manifest: '03-frontend-http-abort.yaml', summary: 'Aborts HTTP GET / with 500 while container readiness stays green.', crd_snippet: 'kind: HTTPChaos\nspec:\n  action: abort\n  port: 8080' },
 ];
@@ -558,11 +592,11 @@ function buildServicesForFault(): { services: ServiceTelemetry[]; edges: Service
   const edges = DEFAULT_EDGES.map((e) => ({ ...e }));
   if (activeChaosFault === 'healthy') return { services: svcs, edges };
 
-  const origin = activeChaosFault.includes('currency') ? 'currency' : activeChaosFault.includes('network') ? 'checkout' : activeChaosFault.includes('http') ? 'frontend' : 'payment';
+  const origin = CHAOS_EXPERIMENTS.find(e => e.id === activeChaosFault)?.origin_node ?? 'payment';
   for (const s of svcs) {
-    if (s.name === origin || s.name === 'checkout' || s.name === 'frontend') {
-      const err = s.name === 'frontend' ? 23 : 95;
-      s.status = s.name === origin ? 'down' : 'degraded';
+    if (s.name === origin || (origin === 'inventory' && s.name === 'cart') || s.name === 'checkout' || s.name === 'frontend') {
+      const err = s.name === 'frontend' ? (activeChaosFault==='website'?100:23) : 95;
+      s.status = s.name === origin || err===100 ? 'down' : 'degraded';
       s.is_origin = s.name === origin;
       s.error_pct = err;
       s.peak_error_pct = err;
@@ -722,6 +756,7 @@ export const cloudFallback = {
         channel: '#all-fulcrum-online-botique',
         message_ts: `${Date.now()}`,
         delivered_live: false,
+        alert_text: '[critical] ' + alert + ' · ' + ns + '/' + workload + ' · ' + id + ' · Investigating',
         payload: { text: alert, blocks: [] },
         thread_replies: [
           {
@@ -772,19 +807,23 @@ export const cloudFallback = {
     dry_run_preview: 'DRY-RUN refreshed: 0 unexpected diff conflicts.',
   }),
   sendIncidentPR: (incidentId: string, actor = 'oncall-sre'): IncidentRecord => {
+    const existing=seededIncidents.find(i=>i.id===incidentId)
+    if(!existing)throw Error('Unknown incident')
+    if(existing.pull_request)return existing
     const num = 6 + seededIncidents.filter((i) => Boolean(i.pull_request)).length;
     seededIncidents = seededIncidents.map((inc) =>
       inc.id === incidentId
         ? {
             ...inc,
+            slack_card:inc.slack_card&&{...inc.slack_card,thread_replies:[...inc.slack_card.thread_replies,{id:'pr-'+num,author:'Lory',role:'fulcrum' as const,text:'Sample PR #'+num+' is ready for review in Lory. No GitHub changes made.',timestamp:nowIso()}]},
             pull_request: {
               id: `pr-${num}`,
               number: num,
               title: `fix(${inc.workload}): remediate ${inc.alert_name} regression`,
-              url: `https://github.com/shree1071/online-boutique-chaos/pull/${num}`,
+              url: '',
               entry_path: `src/${inc.workload}/payment-config.json`,
               state: 'open',
-              live_forge: true,
+              live_forge: false,
               labels: ['automated-fix', 'bug', 'fulcrum', 'ready-to-merge'],
               threatcheck_passed: true,
               markdown_body: `Root Cause: ${inc.root_causes[0]?.summary || inc.title}`,
@@ -848,9 +887,12 @@ export const cloudFallback = {
       if (!inc.pull_request || inc.pull_request.number !== prNumber) return inc;
       catalogEntries = [{ path: inc.pull_request.entry_path, title: inc.pull_request.title, type: 'incident', resource: `Deployment/${inc.namespace}/${inc.workload}`, description: inc.title, recalls: 0, resolved: 1, trust_factor: 0.95, body: inc.pull_request.markdown_body }, ...catalogEntries];
       addAudit('oncall-sre', 'pr.merge', inc.pull_request.entry_path, 'merged', 'OKF entry indexed & Chaos cleared');
-      return { ...inc, pull_request: { ...inc.pull_request, state: 'merged', merged_at: nowIso() } };
+      return { ...inc, slack_card:inc.slack_card&&{...inc.slack_card,thread_replies:[...inc.slack_card.thread_replies,{id:'merged-'+prNumber,author:'Lory',role:'fulcrum' as const,text:'Sample PR #'+prNumber+' merged.'+(inc.id===faultIncidentId?' Simulated fault cleared. Check the service graph for recovery.':''),timestamp:nowIso()}]},pull_request: { ...inc.pull_request, state: 'merged', merged_at: nowIso() } };
     });
-    activeChaosFault = 'healthy';
+    if(seededIncidents.some(i=>i.id===faultIncidentId&&i.pull_request?.number===prNumber)){
+      activeChaosFault='healthy'
+      faultIncidentId=''
+    }
     return seededIncidents.find((i) => i.pull_request?.number === prNumber) || seededIncidents[0];
   },
   closePR: (prNumber: number) => {
@@ -901,20 +943,6 @@ export const cloudFallback = {
     output: JSON.stringify({ ok: true, server_id, tool, args, result: 'Fulcrum MCP sample trace OK' }, null, 2),
     timestamp: nowIso(),
   }),
-  chatAgent: (body: { message: string; namespace?: string; workload?: string }): ChatAgentResult => ({
-    id: `chat-${Date.now()}`,
-    question: body.message,
-    answer: `**Static Cloud Preview Diagnosis (${body.namespace || 'boutique'}/${body.workload || 'paymentservice'}):**\n\n- Correlated \`what_changed\` commit \`14d3432\` modifying \`src/paymentservice/payment-config.json\` (\`signingProfile: "v9-missing"\`, \`circuitBreakerEnabled: false\`).\n- Verified grounded telemetry across \`paymentservice\` (95% errors, \`CrashLoopBackOff\`) and downstream HTTP 500 impact on \`frontend\`.\n- Human-gated remediation reference: [PR #6](https://github.com/shree1071/online-boutique-chaos/pull/6).\n\n*Running in Vercel Cloud Preview (` + '`offline_replay`' + `). Run \`fulcrum workbench\` locally with \`GEMINI_API_KEY\` for live Kubernetes & Gemini streaming.*`,
-    steps: [
-      { step: 1, evidence_id: 'EV-001', tool: 'gitops_what_changed', args: '{"namespace":"boutique"}', output: 'commit 14d3432 in shree1071/online-boutique-chaos', duration_ms: 34, timestamp: nowIso() },
-      { step: 2, evidence_id: 'EV-002', tool: 'kb_search', args: `{"query":"${body.workload || 'paymentservice'}"}`, output: 'Matched incidents/paymentservice-signing.md (trust 0.95)', duration_ms: 19, timestamp: nowIso() },
-    ],
-    model: 'gemini-3-flash-preview',
-    mode: 'offline_replay',
-    status: 'completed',
-    started_at: nowIso(),
-    duration_ms: 145,
-  }),
   getTelemetry: (): TelemetrySnapshot => {
     const { services, edges } = buildServicesForFault();
     const degraded = activeChaosFault !== 'healthy';
@@ -927,12 +955,12 @@ export const cloudFallback = {
       containers: [
         { name: 'frontend', status: 'Running', state: degraded ? 'Degraded (500)' : 'Ready', ports: '3000->8080' },
         { name: 'checkoutservice', status: 'Running', state: degraded ? 'Elevated 5xx' : 'Ready', ports: '5050/tcp' },
-        { name: 'paymentservice', status: activeChaosFault.includes('pod-kill') ? 'CrashLoopBackOff' : 'Running', state: activeChaosFault.includes('pod-kill') ? 'Failed' : 'Ready', ports: '50051/tcp' },
+        { name: 'paymentservice', status: (activeChaosFault.includes('pod-kill')||activeChaosFault==='website') ? 'CrashLoopBackOff' : 'Running', state: (activeChaosFault.includes('pod-kill')||activeChaosFault==='website') ? 'Failed' : 'Ready', ports: '50051/tcp' },
         { name: 'currencyservice', status: activeChaosFault.includes('currency') ? 'Terminating' : 'Running', state: activeChaosFault.includes('currency') ? 'PodFailure' : 'Ready', ports: '7000/tcp' },
       ],
       events: [
         { id: 'ev-1', timestamp: nowIso(), service: 'paymentservice', level: degraded ? 'ERROR' : 'INFO', message: degraded ? 'signingProfile v9-missing validation failure on startup' : 'paymentservice charging healthy (p95 24ms)', source: 'logs' },
-        { id: 'ev-2', timestamp: nowIso(), service: 'frontend', level: degraded ? 'FATAL' : 'INFO', message: degraded ? 'HTTP 500 handlers.go:64 GetSupportedCurrencies rpc error: code = Unavailable' : 'HTTP 200 OK GET / (10,499 bytes)', source: 'health' },
+        { id: 'ev-2', timestamp: nowIso(), service: 'frontend', level: degraded ? 'FATAL' : 'INFO', message: degraded ? 'HTTP 500 · frontend requests failing' : 'HTTP 200 OK GET / (10,499 bytes)', source: 'health' },
         { id: 'ev-3', timestamp: nowIso(), service: 'chaos-mesh-controller', level: degraded ? 'WARN' : 'INFO', message: degraded ? `Active Chaos experiment: ${activeChaosFault}` : '0 active Chaos Mesh CRDs in boutique namespace', source: 'container' },
       ],
       services,
@@ -958,7 +986,7 @@ export const cloudFallback = {
     target_service: activeChaosFault === 'healthy' ? undefined : CHAOS_EXPERIMENTS.find((e) => e.id === activeChaosFault)?.target,
     healthy: activeChaosFault === 'healthy',
     total_rps: 85.2,
-    failing_count: activeChaosFault === 'healthy' ? 0 : 3,
+    failing_count: buildServicesForFault().services.filter(s => s.status !== 'healthy').length,
     origin_service: activeChaosFault === 'healthy' ? undefined : CHAOS_EXPERIMENTS.find((e) => e.id === activeChaosFault)?.origin_node,
     worst_service: activeChaosFault === 'healthy' ? undefined : CHAOS_EXPERIMENTS.find((e) => e.id === activeChaosFault)?.origin_node,
     worst_error_pct: activeChaosFault === 'healthy' ? 0 : 95,
@@ -967,9 +995,34 @@ export const cloudFallback = {
   }),
   injectChaosFault: (fault: string, autoTrigger = true) => {
     activeChaosFault = fault === 'recover' ? 'healthy' : fault;
-    const inc = fault !== 'recover' && autoTrigger
-      ? cloudFallback.triggerIncident({ scenario_id: fault.includes('currency') ? 'currency-service-grpc-abort' : 'online-boutique-payment-pod-kill' })
+    const scenario: Record<string, string> = {
+      website:'payment-signing-config-regression',
+      'network-delay': 'online-boutique-checkout-network-delay',
+      'cpu-stress': 'redis-cart-cpu-stress',
+      'currency-pod-failure': 'currency-service-grpc-abort',
+      'pod-kill': 'online-boutique-payment-pod-kill',
+    };
+    const experiment = CHAOS_EXPERIMENTS.find(e => e.id === fault);
+    const inc = !['healthy', 'recover'].includes(fault) && autoTrigger
+      ? cloudFallback.triggerIncident({ scenario_id: scenario[fault], workload: experiment?.target, alert_name: experiment?.kind, prompt: experiment?.summary })
       : undefined;
+    faultIncidentId=inc?.id??''
+    if(inc&&fault==='website'){
+      inc.title='Website unavailable · frontend returning HTTP 500'
+      inc.alert_name='WebsiteDown'
+      const cause=inc.root_causes[0]
+      cause.change_ref='commit 14d3432'
+      cause.change_url='https://github.com/shree1071/online-boutique-chaos/commit/14d3432'
+      cause.evidence=['[EV-001] Git change · payment signing profile changed to v9-missing','[EV-002] Frontend HTTP 500 · 100% errors, checkout and payment 95% errors','[EV-003] Payment logs · signingProfile v9-missing validation failure']
+      cause.suggested_action='Restore the previous payment signing profile and verify checkout and frontend recovery.'
+      inc.grounding=cause.grounding={traced:3,total:3}
+      inc.steps=cause.evidence.map((output,i)=>({...inc.steps[0],step:i+1,evidence_id:'EV-00'+(i+1),tool:['github_commit','prometheus_query','query_logs'][i],output}))
+      if(inc.slack_card){
+        inc.slack_card.alert_text='[Critical] Website unavailable · frontend HTTP 500 · '+inc.id
+        inc.slack_card.payload.text=inc.slack_card.alert_text
+        inc.slack_card.thread_replies[0].text='Frontend → checkout → payment. '+cause.summary+' Review the evidence in Lory before creating a sample fix PR.'
+      }
+    }
     return {
       status: cloudFallback.getDockerStatus(),
       chaos: cloudFallback.getChaosStatus(),
@@ -980,19 +1033,24 @@ export const cloudFallback = {
     };
   },
   injectDockerFault: (fault: string, autoTrigger = true) => cloudFallback.injectChaosFault(fault, autoTrigger),
-  listRunbooks: () => ({ runbooks: seededRunbooks }),
-  addRunbook: (body: { title: string; service: string; fault_pattern: string; risk: 'Safe' | 'Guarded'; author: string; content: string }): RunbookEntry => {
+  listRunbooks: () => {
+    const {entries,hidden}=readLibrary();
+    return {runbooks:[...entries,...seededRunbooks.filter(r=>!hidden.includes(r.id)).map(r=>({...r,steps:procedureSteps(r.content)}))]};
+  },
+  addRunbook: (body: { title: string; service: string; fault_pattern: string; risk: 'Safe' | 'Guarded'; kind?: 'runbook' | 'cookbook'; author: string; content: string; checks?: RunbookCheck[] }): RunbookEntry => {
     const rb: RunbookEntry = {
-      id: `rb-${Date.now()}`,
+      id: `rb-${crypto.randomUUID()}`,
       ...body,
-      steps: body.content.split('\n').filter((l) => /^\d+\./.test(l.trim())),
+      uses: 0,
+      steps: procedureSteps(body.content),
       updated_at: nowIso(),
     };
-    seededRunbooks = [rb, ...seededRunbooks];
+    writeLibrary({entries:[rb,...readLibrary().entries]});
     return rb;
   },
   deleteRunbook: (id: string) => {
-    seededRunbooks = seededRunbooks.filter((r) => r.id !== id);
+    const {entries,hidden}=readLibrary();
+    writeLibrary({entries:entries.filter(r=>r.id!==id),hidden:seededRunbooks.some(r=>r.id===id)?[...hidden,id]:hidden});
     return { ok: true };
   },
   getSlackActivity: (): SlackActivitySnapshot => ({

@@ -1,0 +1,20 @@
+generator client {
+  provider = "prisma-client-js"
+}
+datasource db {
+  provider = "sqlite"
+  url = "file:./fulcrum.db"
+}
+model Session {
+  digest String @id
+  owner String
+  expires DateTime
+}
+model Record {
+  owner String
+  kind String
+  body String
+  version BigInt
+  dirty Boolean
+  @@id([owner,kind])
+}

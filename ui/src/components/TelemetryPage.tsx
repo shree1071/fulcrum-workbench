@@ -1,7 +1,24 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Activity, AlertTriangle, Boxes, Pause, Play, Search, Terminal, Wifi, WifiOff } from 'lucide-react';
+import { sandbox } from '../workspace';
+import {
+  Activity,
+  AlertTriangle,
+  Boxes,
+  ChevronDown,
+  ChevronUp,
+  ExternalLink,
+  Loader2,
+  Pause,
+  Play,
+  Search,
+  Terminal,
+  Wifi,
+  WifiOff,
+  X,
+} from 'lucide-react';
 import { api } from '../api';
-import type { TelemetryEvent, TelemetrySnapshot } from '../types';
+import type { MetricSnapshot, ObservabilityStatus, TelemetryEvent, TelemetrySnapshot } from '../types';
+import { MetricSnapshotCard } from './MetricSnapshotCard';
 
 interface Props {
   onInvestigate: (prompt: string) => void;
@@ -33,6 +50,47 @@ const SERVICES = [
   'chaos-mesh-controller',
 ] as const;
 
+const PROM_SNAPSHOTS = [
+  {
+    id: 'cpu',
+    label: 'CPU',
+    panelId: 5,
+    title: 'Online Boutique · Pod CPU Usage',
+    description: 'Rate of CPU usage per pod in the boutique namespace.',
+    query: 'sum by (pod) (rate(container_cpu_usage_seconds_total{namespace="boutique",container!="",container!="POD"}[1m]))',
+    unit: 'cores',
+  },
+  {
+    id: 'memory',
+    label: 'Memory',
+    panelId: 6,
+    title: 'Online Boutique · Pod Memory Working Set',
+    description: 'Working set memory per pod in MiB in the boutique namespace.',
+    query: 'sum by (pod) (container_memory_working_set_bytes{namespace="boutique",container!="",container!="POD"}) / 1024 / 1024',
+    unit: 'MiB',
+  },
+  {
+    id: 'restarts',
+    label: 'Restarts',
+    panelId: 7,
+    title: 'Online Boutique · Container Restarts',
+    description: 'Cumulative container restart count in the boutique namespace.',
+    query: 'sum by (container) (kube_pod_container_status_restarts_total{namespace="boutique"})',
+    unit: '',
+  },
+  {
+    id: 'network',
+    label: 'Network RX',
+    panelId: 8,
+    title: 'Online Boutique · Network Receive Rate',
+    description: 'Inbound network bytes per second per pod in the boutique namespace.',
+    query: 'sum by (pod) (rate(container_network_receive_bytes_total{namespace="boutique"}[1m]))',
+    unit: 'B/s',
+  },
+] as const;
+
+type PromSnapshotId = (typeof PROM_SNAPSHOTS)[number]['id'];
+
 function formatTime(ts: string): string {
   const d = new Date(ts);
   if (Number.isNaN(d.getTime())) return ts;
@@ -41,12 +99,18 @@ function formatTime(ts: string): string {
 
 export function TelemetryPage({ onInvestigate }: Props) {
   const [snap, setSnap] = useState<TelemetrySnapshot | null>(null);
+  const [obs, setObs] = useState<ObservabilityStatus | null>(null);
   const [connected, setConnected] = useState(false);
   const [paused, setPaused] = useState(false);
   const [service, setService] = useState<string>('all');
   const [level, setLevel] = useState<string>('all');
   const [query, setQuery] = useState('');
   const [autoScroll, setAutoScroll] = useState(true);
+  const [activeMetric, setActiveMetric] = useState<PromSnapshotId | null>(null);
+  const [snapshot, setSnapshot] = useState<MetricSnapshot | null>(null);
+  const [snapshotLoading, setSnapshotLoading] = useState(false);
+  const [snapshotError, setSnapshotError] = useState<string | null>(null);
+  const [snapshotCollapsed, setSnapshotCollapsed] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
@@ -61,6 +125,15 @@ export function TelemetryPage({ onInvestigate }: Props) {
       .catch(() => {
         /* SSE stream will populate when available */
       });
+    api
+      .getObservabilityStatus()
+      .then((d) => {
+        if (active && d) setObs(d);
+      })
+      .catch(() => {
+        /* Observability endpoints optional / unavailable in sandbox */
+      });
+    if(sandbox())return ()=>{active=false}
     const es = new EventSource('/api/telemetry/stream');
     es.addEventListener('telemetry', (ev) => {
       if (pausedRef.current) return;
@@ -78,6 +151,30 @@ export function TelemetryPage({ onInvestigate }: Props) {
       es.close();
     };
   }, []);
+
+  const captureSnapshot = async (preset: (typeof PROM_SNAPSHOTS)[number]) => {
+    setActiveMetric(preset.id);
+    setSnapshotCollapsed(false);
+    setSnapshotLoading(true);
+    setSnapshotError(null);
+    try {
+      const data = await api.captureMetricSnapshot({
+        query: preset.query,
+        title: preset.title,
+        description: preset.description,
+        unit: preset.unit || undefined,
+        window_minutes: 30,
+      });
+      setSnapshot(data);
+    } catch (err) {
+      setSnapshot(null);
+      setSnapshotError(err instanceof Error ? err.message : 'Failed to capture metric snapshot');
+    } finally {
+      setSnapshotLoading(false);
+    }
+  };
+
+  const grafanaUrl = obs?.default_dashboard_url || obs?.grafana_url || '';
 
   const events = useMemo(() => {
     const all = snap?.events ?? [];
@@ -143,16 +240,16 @@ export function TelemetryPage({ onInvestigate }: Props) {
           tone={stackUp ? 'ok' : 'bad'}
           detail={
             stackUp
-              ? `${snap?.services?.length ?? 9} services · ${snap?.containers.length ?? 0} containers`
+              ? `${snap?.services?.length ?? 0} services · ${snap?.containers.length ?? 0} containers`
               : 'apply deploy/online-boutique-chaos'
           }
         />
         <StatusCard
           icon={<Activity className="h-4 w-4" />}
           label="Frontend health"
-          value={snap?.http_status ? `HTTP ${snap.http_status}` : 'HTTP 200'}
+          value={snap?.http_status ? `HTTP ${snap.http_status}` : '—'}
           tone={snap?.healthy ? 'ok' : 'bad'}
-          detail={snap?.healthy ? 'healthy' : snap?.error || 'Chaos Mesh fault active'}
+          detail={snap?.healthy ? 'healthy' : snap?.error || (snap ? 'Chaos Mesh fault active' : 'awaiting telemetry')}
         />
         <StatusCard
           icon={<AlertTriangle className="h-4 w-4" />}
@@ -168,6 +265,119 @@ export function TelemetryPage({ onInvestigate }: Props) {
           tone={errorCount > 0 ? 'bad' : 'ok'}
           detail={`${events.length} shown of ${snap?.events.length ?? 0}`}
         />
+      </div>
+
+      {/* Live Prometheus & Grafana Metrics Strip */}
+      <div className="linear-panel overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-medium text-[#d0d6e0]">Live Prometheus &amp; Grafana</span>
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] ${
+                obs?.prometheus_reachable ? 'bg-[#27a644]/15 text-[#7ce39c]' : 'bg-[#1a1c22] text-[#8a8f98]'
+              }`}
+              title={obs?.prometheus_error || obs?.prometheus_url || 'Prometheus status'}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${obs?.prometheus_reachable ? 'bg-[#27a644]' : 'bg-[#62666d]'}`}
+              />
+              Prom {obs ? (obs.prometheus_reachable ? 'live' : 'offline') : '—'}
+              {obs?.prometheus_reachable && obs.prometheus_alerts > 0
+                ? ` · ${obs.prometheus_firing}/${obs.prometheus_alerts} firing`
+                : ''}
+            </span>
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] ${
+                obs?.grafana_reachable ? 'bg-[#27a644]/15 text-[#7ce39c]' : 'bg-[#1a1c22] text-[#8a8f98]'
+              }`}
+              title={obs?.grafana_error || obs?.grafana_url || 'Grafana status'}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${obs?.grafana_reachable ? 'bg-[#27a644]' : 'bg-[#62666d]'}`}
+              />
+              Grafana {obs?.grafana_reachable ? obs.grafana_version || 'live' : obs ? 'offline' : '—'}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {PROM_SNAPSHOTS.map((preset) => {
+              const isSelected = activeMetric === preset.id && !snapshotCollapsed;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  disabled={snapshotLoading && activeMetric === preset.id}
+                  onClick={() => void captureSnapshot(preset)}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                    isSelected
+                      ? 'border-[#5e6ad2]/60 bg-[#5e6ad2]/20 text-[#f7f8f8]'
+                      : 'border-[#23252a] bg-[#141516] text-[#9aa3b2] hover:border-[#343844] hover:text-[#f7f8f8]'
+                  } disabled:opacity-60`}
+                >
+                  {snapshotLoading && activeMetric === preset.id ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : null}
+                  {preset.label}
+                </button>
+              );
+            })}
+            {grafanaUrl && (
+              <a
+                href={grafanaUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="linear-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px]"
+              >
+                <ExternalLink className="h-3 w-3" />
+                Open Grafana
+              </a>
+            )}
+            {(snapshot || snapshotError || snapshotLoading) && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setSnapshotCollapsed((c) => !c)}
+                  title={snapshotCollapsed ? 'Show snapshot' : 'Collapse snapshot'}
+                  aria-label={snapshotCollapsed ? 'Show snapshot' : 'Collapse snapshot'}
+                  className="rounded-[6px] p-1 text-[#8a8f98] transition hover:bg-[#1e2128] hover:text-[#f7f8f8]"
+                >
+                  {snapshotCollapsed ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveMetric(null);
+                    setSnapshot(null);
+                    setSnapshotError(null);
+                    setSnapshotCollapsed(false);
+                  }}
+                  title="Close snapshot"
+                  aria-label="Close snapshot"
+                  className="rounded-[6px] p-1 text-[#8a8f98] transition hover:bg-[#1e2128] hover:text-[#f7f8f8]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {!snapshotCollapsed && (snapshotLoading || snapshotError || snapshot) && (
+          <div className="border-t border-[#23252a] bg-[#0b0c0e] p-3">
+            {snapshotLoading ? (
+              <div className="flex items-center justify-center gap-2 py-8 text-xs text-[#8a8f98]">
+                <Loader2 className="h-4 w-4 animate-spin text-[#5e6ad2]" />
+                Querying live Prometheus…
+              </div>
+            ) : snapshotError ? (
+              <div className="rounded-[8px] border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                {snapshotError}
+              </div>
+            ) : snapshot ? (
+              <MetricSnapshotCard snapshot={snapshot} compact />
+            ) : null}
+          </div>
+        )}
       </div>
 
       {/* Filters */}
@@ -238,11 +448,13 @@ export function TelemetryPage({ onInvestigate }: Props) {
           {!stackUp ? (
             <div className="flex flex-col items-center gap-3 px-6 py-16 text-center">
               <Boxes className="h-8 w-8 text-[#62666d]" />
-              <div className="text-sm text-[#d0d6e0]">The demo stack is not running.</div>
+              <div className="text-sm text-[#d0d6e0]">Google Online Boutique log stream is not active.</div>
               <p className="max-w-md text-xs text-[#8a8f98]">
-                Start it with <code className="text-[#828fff]">docker compose up -d --build</code> in{' '}
-                <code className="text-[#828fff]">demo-ecommerce/</code>. Logs, health probes, and container state will
-                stream here automatically.
+                Deploy Google Online Boutique in the <code className="text-[#828fff]">boutique</code> namespace (
+                <code className="text-[#828fff]">deploy/online-boutique-chaos</code>) to stream pod logs and probes
+                here. You can still inspect live metrics above via Prometheus (
+                <code className="text-[#828fff]">{obs?.prometheus_url || 'http://127.0.0.1:9090'}</code>) and Grafana (
+                <code className="text-[#828fff]">{obs?.grafana_url || 'http://127.0.0.1:3001'}</code>).
               </p>
             </div>
           ) : events.length === 0 ? (

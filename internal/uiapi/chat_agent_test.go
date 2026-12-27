@@ -206,3 +206,73 @@ func TestChatAgentStepLimitFallsBackToDigest(t *testing.T) {
 		t.Fatalf("fallback digest = %q", res.Answer)
 	}
 }
+
+func TestChatAgentDeduplicatesToolCallsAndCapsOutput(t *testing.T) {
+	dir := t.TempDir()
+	svc, err := NewService(Options{WorkDir: dir, ForceOffline: true})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	model := &scriptedChatModel{
+		responses: []providers.CompletionResponse{
+			{ToolCalls: []providers.ToolCall{{ID: "c1", Name: "kb_search", Args: `{"query":"x"}`}}},
+			{ToolCalls: []providers.ToolCall{{ID: "c2", Name: "kb_search", Args: `{ "query" : "x" }`}}},
+			{Text: "Done."},
+		},
+	}
+	svc.SetChatModel(model)
+
+	res, err := svc.RunChatAgent(context.Background(), ChatAgentRequest{Message: "check kb"})
+	if err != nil {
+		t.Fatalf("RunChatAgent: %v", err)
+	}
+	if res.TokenStats == nil || res.TokenStats.CacheHits != 1 {
+		t.Fatalf("expected 1 cache hit, got %+v", res.TokenStats)
+	}
+	lastReq := model.requests[len(model.requests)-1]
+	lastToolMsg := lastReq.Messages[len(lastReq.Messages)-1].Content
+	if !strings.Contains(lastToolMsg, "Already fetched above as [EV-001]") {
+		t.Fatalf("expected cache pointer message, got %q", lastToolMsg)
+	}
+}
+
+type flakyAfterToolModel struct {
+	calls int
+}
+
+func (m *flakyAfterToolModel) Complete(_ context.Context, _ providers.CompletionRequest) (providers.CompletionResponse, error) {
+	m.calls++
+	if m.calls == 1 {
+		return providers.CompletionResponse{
+			ToolCalls: []providers.ToolCall{{ID: "c1", Name: "kb_search", Args: `{"query":"x"}`}},
+		}, nil
+	}
+	return providers.CompletionResponse{}, fmt.Errorf("503 high demand")
+}
+
+func TestChatAgentRetriesAndPreservesEvidenceOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	svc, err := NewService(Options{WorkDir: dir, ForceOffline: true})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	flaky := &flakyAfterToolModel{}
+	svc.SetChatModel(flaky)
+
+	res, err := svc.RunChatAgent(context.Background(), ChatAgentRequest{Message: "check kb"})
+	if err != nil {
+		t.Fatalf("RunChatAgent: %v", err)
+	}
+	if flaky.calls != 3 {
+		t.Fatalf("expected 1 tool turn + 2 attempts (initial + 1 retry), got %d calls", flaky.calls)
+	}
+	if res.Status != "failed" {
+		t.Fatalf("status = %q, want failed", res.Status)
+	}
+	if res.TokenStats == nil || res.TokenStats.Retries != 1 || !res.TokenStats.RecoveredEvidence {
+		t.Fatalf("unexpected token stats: %+v", res.TokenStats)
+	}
+	if !strings.Contains(res.Answer, "kb_search") {
+		t.Fatalf("expected preserved evidence digest in Answer, got %q", res.Answer)
+	}
+}

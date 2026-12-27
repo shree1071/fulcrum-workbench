@@ -10,7 +10,7 @@ interface Props {
   busy?: boolean;
 }
 
-export function SlackActivityPanel({ mode, onSendLatestPR, hasActiveIncident, busy }: Props) {
+export function SlackActivityPanel({ mode }: Props) {
   const [activity, setActivity] = useState<SlackActivitySnapshot | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -116,16 +116,6 @@ export function SlackActivityPanel({ mode, onSendLatestPR, hasActiveIncident, bu
           </h3>
         </div>
         <div className="flex items-center gap-2">
-          {hasActiveIncident && onSendLatestPR && (
-            <button
-              onClick={() => void onSendLatestPR()}
-              disabled={busy}
-              className="inline-flex items-center gap-1.5 rounded-[8px] bg-[#27a644] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#2ebf4f] disabled:opacity-50"
-            >
-              <GitPullRequest className="h-3.5 w-3.5" />
-              Send Live PR
-            </button>
-          )}
           <button
             onClick={() => void load()}
             disabled={loading}

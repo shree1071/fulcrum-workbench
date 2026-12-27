@@ -75,22 +75,32 @@ type Service struct {
 	// production (the live Gemini client is used); tests inject a scripted model.
 	chatModel providers.ModelProvider
 
-	mu           sync.RWMutex
-	incidents    map[string]*IncidentRecord
-	order        []string
-	actionToInc  map[string]string
-	prToInc      map[int]string
-	slackThreads   map[string]string
+	mu              sync.RWMutex
+	incidents       map[string]*IncidentRecord
+	order           []string
+	actionToInc     map[string]string
+	prToInc         map[int]string
+	slackThreads    map[string]string
 	slackThreadMeta map[string]slackThreadInfo
-	rawActions   map[string]providers.Action
-	lastReport   *EvalCompareReport
-	totalRetries int
-	mcpServer    *mcp.Server
-	mcpConns     map[string]*managedMCPServer
-	connState    map[string]connectorOverride
-	composioKey  string
-	subscribers  map[chan SSEEvent]struct{}
-	subMu        sync.Mutex
+	slackSeen       map[string]time.Time
+	rawActions      map[string]providers.Action
+	lastChatInc     *IncidentRecord
+	lastReport      *EvalCompareReport
+	webhook         *webhookState
+	totalRetries    int
+	mcpServer       *mcp.Server
+	mcpConns        map[string]*managedMCPServer
+	connState       map[string]connectorOverride
+	composioKey     string
+	promURL         string
+	grafanaURL      string
+	grafanaToken    string
+	grafanaDSUID    string
+	grafCacheMu     sync.Mutex
+	grafCacheAt     time.Time
+	grafCacheDash   []grafanaDashboardSummary
+	subscribers     map[chan SSEEvent]struct{}
+	subMu           sync.Mutex
 }
 
 // NewService constructs a ready-to-serve workbench Service.
@@ -171,30 +181,30 @@ func NewService(opts Options) (*Service, error) {
 	}
 
 	svc := &Service{
-		workDir:        workDir,
-		kbDir:          kbDir,
-		geminiModel:    modelName,
-		geminiKeyEnv:   keyEnv,
-		forceOffline:   opts.ForceOffline,
-		silenceWindows: silenceWins,
-		log:            opts.Log,
-		catalog:        cat,
-		ledger:         ledger,
-		forge:          simForge,
-		curator:        cur,
-		approvals:      approvals,
-		actionPolicy:   policy,
-		liveNotifier:   opts.LiveNotifier,
-		audit:          NewAuditTrail(),
-		incidents:      make(map[string]*IncidentRecord),
-		actionToInc:    make(map[string]string),
-		prToInc:        make(map[int]string),
-		slackThreads:   make(map[string]string),
+		workDir:         workDir,
+		kbDir:           kbDir,
+		geminiModel:     modelName,
+		geminiKeyEnv:    keyEnv,
+		forceOffline:    opts.ForceOffline,
+		silenceWindows:  silenceWins,
+		log:             opts.Log,
+		catalog:         cat,
+		ledger:          ledger,
+		forge:           simForge,
+		curator:         cur,
+		approvals:       approvals,
+		actionPolicy:    policy,
+		liveNotifier:    opts.LiveNotifier,
+		audit:           NewAuditTrail(),
+		incidents:       make(map[string]*IncidentRecord),
+		actionToInc:     make(map[string]string),
+		prToInc:         make(map[int]string),
+		slackThreads:    make(map[string]string),
 		slackThreadMeta: make(map[string]slackThreadInfo),
-		rawActions:     make(map[string]providers.Action),
-		mcpConns:       make(map[string]*managedMCPServer),
-		connState:      make(map[string]connectorOverride),
-		subscribers:    make(map[chan SSEEvent]struct{}),
+		rawActions:      make(map[string]providers.Action),
+		mcpConns:        make(map[string]*managedMCPServer),
+		connState:       make(map[string]connectorOverride),
+		subscribers:     make(map[chan SSEEvent]struct{}),
 	}
 	svc.initBuiltinMCP()
 	svc.recallGate = &investigate.Recall{
@@ -304,6 +314,7 @@ func (s *Service) emit(eventType, incidentID string, payload any) {
 // State returns the current system status, scenario catalog, and audit trail.
 func (s *Service) State() SystemState {
 	s.mu.RLock()
+	slack, _ := notify.SplitSlack(s.liveNotifier)
 	retries := s.totalRetries
 	s.mu.RUnlock()
 
@@ -321,7 +332,7 @@ func (s *Service) State() SystemState {
 		Mode:                  mode,
 		GeminiConfigured:      configured,
 		GeminiModel:           s.geminiModel,
-		SlackLive:             s.liveNotifier != nil,
+		SlackLive:             slack != nil,
 		ForgeLive:             s.forge.LiveForge != nil || s.githubForge != nil,
 		GitHubRepo:            s.githubRepo,
 		ActionsMode:           "approve (dry-run supported, fail-closed)",
@@ -407,14 +418,70 @@ func (s *Service) TriggerInvestigation(ctx context.Context, req TriggerRequest) 
 	}
 
 	s.mu.Lock()
+	slack, _ := notify.SplitSlack(s.liveNotifier)
+	status := "local"
+	if slack != nil {
+		status = "sending"
+	}
+	rec.SlackCard = &SlackCardState{
+		AlertStatus:   status,
+		AlertText:     fmt.Sprintf("[%s] %s · %s/%s · %s · Investigating", rec.Severity, rec.AlertName, rec.Namespace, rec.Workload, incID),
+		ThreadReplies: []SlackThreadReply{},
+		Payload:       map[string]any{},
+	}
 	s.incidents[incID] = rec
 	s.order = append([]string{incID}, s.order...)
 	s.mu.Unlock()
-	s.emit("incident_started", incID, rec)
-
-	go s.runInvestigation(context.Background(), incID, fixture, liveMode, req.InjectMissingLog || fixture.Spec.HasMissingData, sim429)
 	created, _ := s.GetIncident(incID)
+	s.emit("incident_started", incID, created)
+	go func() {
+		if slack != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			ts, err := slack.Alert(ctx, incID, created.SlackCard.AlertText)
+			cancel()
+			s.mu.Lock()
+			card := rec.SlackCard
+			card.AlertStatus = "failed"
+			if err == nil {
+				card.AlertStatus = "sent"
+				card.DeliveredLive = true
+				card.MessageTS = ts
+			}
+			s.mu.Unlock()
+			updated, _ := s.GetIncident(incID)
+			s.emit("slack_updated", incID, updated)
+		}
+		s.runInvestigation(context.Background(), incID, fixture, liveMode, req.InjectMissingLog || fixture.Spec.HasMissingData, sim429)
+	}()
 	return created, nil
+}
+
+// Post once per investigation. Never retry an ambiguous alert as another channel post.
+func (s *Service) postIncidentResult(ctx context.Context, id string, inv *providers.Investigation) string {
+	s.mu.RLock()
+	slack, other := notify.SplitSlack(s.liveNotifier)
+	card := s.incidents[id].SlackCard
+	sent, root := card.DeliveredLive, card.MessageTS
+	s.mu.RUnlock()
+	status := ""
+	if slack != nil && sent {
+		bounded, cancel := context.WithTimeout(ctx, 8*time.Second)
+		var err error
+		if inv == nil {
+			err = slack.Failed(bounded, root, id)
+		} else {
+			err = slack.Result(bounded, root, *inv)
+		}
+		cancel()
+		status = "sent"
+		if err != nil {
+			status = "failed"
+		}
+	}
+	if inv != nil && other != nil {
+		_ = other.Deliver(ctx, *inv)
+	}
+	return status
 }
 
 func (s *Service) runInvestigation(ctx context.Context, incID string, f scenarioFixture, liveMode, missingLogs, sim429 bool) {
@@ -508,12 +575,14 @@ func (s *Service) runInvestigation(ctx context.Context, incID string, f scenario
 	}
 
 	if err != nil || finalInv == nil {
+		delivery := s.postIncidentResult(ctx, incID, nil)
 		errMsg := "investigation produced no findings"
 		if err != nil {
 			errMsg = redact.Secrets(err.Error())
 		}
 		s.mu.Lock()
 		if rec, ok := s.incidents[incID]; ok {
+			rec.SlackCard.ResultStatus = delivery
 			rec.Status = "failed"
 			rec.CompletedAt = time.Now().UTC().Format(time.RFC3339)
 			rec.DurationMs = elapsedMs
@@ -609,36 +678,9 @@ func (s *Service) runInvestigation(ctx context.Context, incID string, f scenario
 
 	// Build compact Fulcrum Slack Block Kit card payload so alerts fit cleanly in one viewport.
 	slackInv := compactSlackInv(inv)
+	slackInv.WorkbenchID = incID
 	slackPayload := notify.SlackCardPayload(slackInv, true, s.silenceWindows)
-	deliveredLive := false
-	if s.liveNotifier != nil {
-		if derr := s.liveNotifier.Deliver(ctx, slackInv); derr == nil {
-			deliveredLive = true
-		}
-	}
-	slackState := &SlackCardState{
-		Channel:       "#sre-incidents",
-		MessageTS:     fmt.Sprintf("%d.0001", time.Now().Unix()),
-		DeliveredLive: deliveredLive,
-		Payload:       slackPayload,
-		ThreadReplies: []SlackThreadReply{},
-	}
-	if deliveredLive {
-		// The live notifier registered the real thread root during Deliver;
-		// surface it instead of the placeholder channel/ts.
-		s.mu.RLock()
-		for ts, meta := range s.slackThreadMeta {
-			if meta.incidentID == incID {
-				slackState.MessageTS = ts
-				if meta.channel != "" {
-					slackState.Channel = meta.channel
-				}
-				break
-			}
-		}
-		s.mu.RUnlock()
-	}
-
+	delivery := s.postIncidentResult(ctx, incID, &slackInv)
 	costUSD := estimateCostUSD(inv.Usage.InputTokens, inv.Usage.OutputTokens)
 	s.mu.Lock()
 	s.totalRetries += retries
@@ -682,7 +724,8 @@ func (s *Service) runInvestigation(ctx context.Context, incID string, f scenario
 	}
 	rec.Retries = retries
 	rec.Actions = actionViews
-	rec.SlackCard = slackState
+	rec.SlackCard.Payload = slackPayload
+	rec.SlackCard.ResultStatus = delivery
 	rec.PullRequest = prView
 	s.mu.Unlock()
 
@@ -779,6 +822,9 @@ func (s *Service) FollowUpIncident(_ context.Context, id, message, reviewer stri
 		f.Spec.Prompt, nonEmpty(prevCause, "none yet"), reviewer, msg,
 	)
 	rec.Status = "investigating"
+	if rec.SlackCard != nil {
+		rec.SlackCard.ResultStatus = ""
+	}
 	rec.APIError = ""
 	liveMode := s.geminiAPIKey() != "" && rec.Mode == "live_gemini"
 	if rec.SlackCard != nil {
@@ -915,6 +961,7 @@ func (s *Service) RejectAction(actionID, actor, reason string) (*IncidentRecord,
 
 // SlackInteractRequest drives interactive Slack Block Kit mirror actions in the UI.
 type SlackInteractRequest struct {
+	ThreadTS   string `json:"thread_ts,omitempty"`
 	IncidentID string `json:"incident_id"`
 	Action     string `json:"action"` // approve | reject | feedback_up | feedback_down | silence | thread_reply
 	ActionID   string `json:"action_id,omitempty"`
@@ -999,6 +1046,10 @@ func (s *Service) HandleSlackSimulate(ctx context.Context, req SlackInteractRequ
 		}
 		s.mu.Unlock()
 		s.audit.Record(user, "slack_silence", rec.TriggerKey, "silenced", win.String())
+	case "send_thread_reply":
+		if err := s.sendThreadReply(ctx, req); err != nil {
+			return nil, err
+		}
 	case "thread_reply":
 		cleanText := redact.Secrets(strings.TrimSpace(req.Text))
 		if cleanText == "" {
@@ -1016,7 +1067,7 @@ func (s *Service) HandleSlackSimulate(ctx context.Context, req SlackInteractRequ
 		if !ok {
 			return nil, fmt.Errorf("incident %q not found", req.IncidentID)
 		}
-		if prNum > 0 && (strings.Contains(strings.ToLower(cleanText), "@fulcrum") || strings.Contains(strings.ToLower(cleanText), "@fulcrum") || strings.Contains(strings.ToLower(cleanText), "note:")) {
+		if prNum > 0 && (strings.Contains(strings.ToLower(cleanText), "@fulcrum") || strings.Contains(strings.ToLower(cleanText), "note:")) {
 			pr, perr := s.forge.AppendThreadNote(prNum, user, cleanText)
 			if perr == nil {
 				captured = true
@@ -1072,10 +1123,19 @@ func (s *Service) MergePR(ctx context.Context, prNumber int, reviewer string) (*
 	repo := s.githubRepo
 	s.mu.RUnlock()
 
-	if existingPR != nil && existingPR.LiveForge {
+	if (existingPR != nil && existingPR.LiveForge) || (existingPR == nil && repo != "") {
 		if mf, ok := forge.(prMergeForge); ok && repo != "" {
 			if err := mf.MergePullRequest(ctx, repo, prNumber, fmt.Sprintf("Approve & merge fix PR #%d (%s)", prNumber, reviewer)); err != nil {
 				return nil, fmt.Errorf("github merge PR #%d: %w", prNumber, err)
+			}
+		}
+		if existingPR == nil {
+			existingPR = &PullRequestView{
+				ID:        fmt.Sprintf("pr-%d", prNumber),
+				Number:    prNumber,
+				URL:       fmt.Sprintf("https://github.com/%s/pull/%d", repo, prNumber),
+				State:     "merged",
+				LiveForge: true,
 			}
 		}
 		existingPR.State = "merged"
@@ -1083,9 +1143,12 @@ func (s *Service) MergePR(ctx context.Context, prNumber int, reviewer string) (*
 		s.audit.Record(reviewer, "merge_github_pr", pr.EntryPath, "merged", pr.URL)
 
 		var threadRoot, threadChan string
+		var incSnap *IncidentRecord
 		s.mu.Lock()
 		if rec, ok := s.incidents[incID]; ok {
 			rec.PullRequest = pr
+			cp := *rec
+			incSnap = &cp
 			for i := range rec.Actions {
 				if rec.Actions[i].Status == "pending" {
 					rec.Actions[i].Status = "executed"
@@ -1096,7 +1159,7 @@ func (s *Service) MergePR(ctx context.Context, prNumber int, reviewer string) (*
 					ID:        newRandID("msg"),
 					Author:    "Fulcrum",
 					Role:      "fulcrum",
-					Text:      fmt.Sprintf("✅ Fix PR #%d approved & merged by %s! Clearing Chaos Mesh faults & restoring Online Boutique.", pr.Number, reviewer),
+					Text:      fmt.Sprintf("✅ Fix PR #%d approved & merged by %s! Restoring affected Online Boutique services & updating Learning Loop KB.", pr.Number, reviewer),
 					Timestamp: time.Now().UTC().Format(time.RFC3339),
 				})
 			}
@@ -1110,9 +1173,10 @@ func (s *Service) MergePR(ctx context.Context, prNumber int, reviewer string) (*
 		}
 		s.mu.Unlock()
 
+		s.recordMergedPRInCatalog(ctx, incSnap, pr, reviewer)
 		_, _ = RecoverDockerEcommerce(ctx)
 		if s.liveNotifier != nil {
-			msg := fmt.Sprintf("✅ Fix PR #%d merged on `%s` (by %s) — Chaos Mesh cleared & Online Boutique restored!", pr.Number, repo, reviewer)
+			msg := fmt.Sprintf("✅ Fix PR #%d merged on `%s` (by %s) — restoring affected Online Boutique services.", pr.Number, repo, reviewer)
 			if tn, ok := s.liveNotifier.(providers.ThreadNotifier); ok && threadRoot != "" && threadChan != "" {
 				_ = tn.ReplyInThread(ctx, threadRoot, threadChan, msg)
 			} else if ln, ok := s.liveNotifier.(providers.LineNotifier); ok {

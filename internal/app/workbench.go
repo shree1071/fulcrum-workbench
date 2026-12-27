@@ -122,6 +122,11 @@ func RunWorkbench(args []string) error {
 		svc.StartSlackSocketMode(ctx, botTok, appTok, slackChannel)
 	}
 	svc.StartDockerWatchdog(ctx)
+	svc.StartChecksLoop(ctx)
+	svc.StartPRMergeWatcher(ctx)
+	go func() {
+		_, _ = svc.SyncMergedPRsFromGitHub(ctx)
+	}()
 
 	srv := NewHTTPServer(*addr, mux)
 	srv.WriteTimeout = 20 * time.Minute // allow paced 12-scenario live Gemini eval & SSE streams to complete cleanly

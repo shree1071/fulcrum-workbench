@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CheckCircle2, Play, RefreshCw, Search, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, RefreshCw, Search, ShieldCheck } from 'lucide-react';
 import type { AuditEntry, SystemState } from '../types';
 
 interface Props {
@@ -9,18 +9,16 @@ interface Props {
 
 export function PoliciesPage({ state, onRefresh }: Props) {
   const [query, setQuery] = useState('');
-  const [activeSubTab, setActiveSubTab] = useState<'actions' | 'policies' | 'audit'>('actions');
+  const [activeSubTab, setActiveSubTab] = useState<'policies' | 'audit' | 'actions'>('policies');
   const [actionsState, setActionsState] = useState([
     {
       id: 'alert-gap-audit',
       name: 'Alert Gap Audit',
       badge: 'System',
-      trigger: 'Scheduled',
+      trigger: 'Manual / Scheduled',
       safety: 'Approve-Gated',
       desc: 'Audits Kubernetes deployments & monitoring rules for missing p99/saturation coverage and drafts OKF PRs.',
       enabled: true,
-      runs: 6,
-      lastRun: '2d ago',
     },
     {
       id: 'draft-postmortem',
@@ -30,8 +28,6 @@ export function PoliciesPage({ state, onRefresh }: Props) {
       safety: 'threatcheck screened',
       desc: 'Automatically synthesizes verified telemetry evidence and @fulcrum Slack notes into an OKF catalog PR.',
       enabled: true,
-      runs: 23,
-      lastRun: 'On resolve',
     },
   ]);
 
@@ -178,26 +174,6 @@ export function PoliciesPage({ state, onRefresh }: Props) {
 
       {activeSubTab === 'actions' ? (
         <div className="space-y-4">
-          <div className="grid gap-4 sm:grid-cols-3">
-            <div className="linear-panel p-4">
-              <div className="text-[11px] font-medium uppercase tracking-[0.05em] text-[#8a8f98]">Total Actions</div>
-              <div className="mt-2 text-2xl font-semibold text-[#f7f8f8]">{actionsState.length}</div>
-            </div>
-            <div className="linear-panel p-4">
-              <div className="text-[11px] font-medium uppercase tracking-[0.05em] text-[#27a644]">Active</div>
-              <div className="mt-2 text-2xl font-semibold text-[#f7f8f8]">
-                {actionsState.filter((a) => a.enabled).length}
-              </div>
-              <div className="mt-0.5 text-[11px] text-[#62666d]">Enabled and triggering</div>
-            </div>
-            <div className="linear-panel p-4">
-              <div className="text-[11px] font-medium uppercase tracking-[0.05em] text-[#8a8f98]">Total Runs</div>
-              <div className="mt-2 text-2xl font-semibold text-[#f7f8f8]">
-                {actionsState.reduce((acc, a) => acc + a.runs, 0)}
-              </div>
-            </div>
-          </div>
-
           <div className="space-y-3">
             {actionsState.map((act) => (
               <div
@@ -216,7 +192,7 @@ export function PoliciesPage({ state, onRefresh }: Props) {
                     <span className="rounded bg-[#5e6ad2]/15 px-2 py-0.5 text-[#828fff]">{act.trigger}</span>
                     <span className="rounded bg-amber-500/15 px-2 py-0.5 text-amber-300">{act.safety}</span>
                     <span className="inline-flex items-center gap-1 text-[#27a644]">
-                      <CheckCircle2 className="h-3.5 w-3.5" /> {act.lastRun} · {act.runs} runs
+                      <CheckCircle2 className="h-3.5 w-3.5" /> {act.enabled ? 'Enabled' : 'Paused'}
                     </span>
                   </div>
                 </div>
@@ -230,17 +206,6 @@ export function PoliciesPage({ state, onRefresh }: Props) {
                     className="linear-btn-secondary px-3 py-1.5 text-xs"
                   >
                     {act.enabled ? 'Enabled' : 'Paused'}
-                  </button>
-                  <button
-                    onClick={() =>
-                      setActionsState((prev) =>
-                        prev.map((x) => (x.id === act.id ? { ...x, runs: x.runs + 1, lastRun: 'Just now' } : x)),
-                      )
-                    }
-                    className="linear-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
-                  >
-                    <Play className="h-3 w-3" />
-                    Run Audit
                   </button>
                 </div>
               </div>

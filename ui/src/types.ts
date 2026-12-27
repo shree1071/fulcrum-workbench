@@ -70,9 +70,13 @@ export interface SlackThreadReply {
 }
 
 export interface SlackCardState {
+  alert_status?: 'sending' | 'sent' | 'failed' | 'local';
+  alert_text?: string;
+  result_status?: 'sent' | 'failed';
   channel: string;
   message_ts: string;
   delivered_live: boolean;
+  thread_linked?: boolean;
   payload: {
     text: string;
     blocks: Record<string, unknown>[];
@@ -250,6 +254,8 @@ export interface MCPToolView {
 }
 
 export interface ChatAgentResult {
+  skills?:string[];
+  report_md?: string;
   id: string;
   question: string;
   answer: string;
@@ -435,15 +441,28 @@ export interface SlackChannelMessage {
   source: string;
 }
 
+export interface RunbookCheck {
+  label: string;
+  query: string;
+  unit?: string;
+  dashboard_uid?: string;
+  panel_id?: number;
+  window_minutes?: number;
+}
+
 export interface RunbookEntry {
   id: string;
   title: string;
   service: string;
   fault_pattern: string;
   risk: 'Safe' | 'Guarded' | string;
+  kind?: 'runbook' | 'cookbook' | string;
   author: string;
   content: string;
   steps: string[];
+  checks?: RunbookCheck[];
+  uses?: number;
+  last_used_at?: string;
   updated_at: string;
 }
 
@@ -465,4 +484,124 @@ export interface SlackActivitySnapshot {
   messages: SlackChannelMessage[];
   github_repo?: string;
   pull_requests: RepoPullSummary[];
+}
+
+export interface MetricSnapshotPoint {
+  ts: number;
+  value: number;
+}
+
+export interface MetricSnapshotSeries {
+  name: string;
+  labels?: Record<string, string>;
+  points: MetricSnapshotPoint[];
+  baseline: number;
+  peak: number;
+  peak_ts: number;
+  latest: number;
+  min: number;
+}
+
+export interface MetricSnapshot {
+  kind: 'metric_snapshot';
+  source: string;
+  title: string;
+  description?: string;
+  query: string;
+  unit?: string;
+  start: number;
+  end: number;
+  step_seconds: number;
+  summary: string;
+  series: MetricSnapshotSeries[];
+  grafana_url?: string;
+  truncated?: boolean;
+}
+
+export interface ObservabilityStatus {
+  prometheus_configured: boolean;
+  prometheus_url?: string;
+  prometheus_reachable: boolean;
+  prometheus_flavor?: string;
+  prometheus_error?: string;
+  prometheus_alerts: number;
+  prometheus_firing: number;
+  grafana_configured: boolean;
+  grafana_url?: string;
+  grafana_reachable: boolean;
+  grafana_datasource_uid?: string;
+  grafana_version?: string;
+  grafana_error?: string;
+  default_dashboard_url?: string;
+  sample_explore_url?: string;
+  checked_at: string;
+}
+
+export interface CheckAssertion {
+  op: 'lt' | 'lte' | 'gt' | 'gte' | 'eq' | 'ne' | string;
+  value: number;
+}
+
+export interface CheckSample {
+  timestamp: string;
+  value: number;
+  status: 'pass' | 'fail' | 'error' | string;
+}
+
+export interface HealthCheck {
+  id: string;
+  name: string;
+  title: string;
+  priority: 'critical' | 'high' | 'medium' | 'low' | string;
+  state?: 'proven' | 'silent' | string;
+  query: string;
+  unit?: string;
+  dashboard_uid?: string;
+  panel_id?: number;
+  assertion: CheckAssertion;
+  interval_seconds: number;
+  paused: boolean;
+  run_count: number;
+  fail_count: number;
+  error_count: number;
+  last_status?: 'pass' | 'fail' | 'error' | string;
+  last_value?: number;
+  last_label?: string;
+  last_observed?: string;
+  last_run_at?: string;
+  last_error?: string;
+  history?: CheckSample[];
+  created_at: string;
+}
+
+export interface GrafanaWebhookEvent {
+  timestamp: string;
+  fingerprint: string;
+  alert_name: string;
+  workload: string;
+  namespace: string;
+  status: string;
+  action: 'opened' | 'correlated' | 'auto_resolved' | 'ignored' | string;
+  incident_id?: string;
+  score?: number;
+  breakdown?: string;
+  llm_skipped: boolean;
+}
+
+export interface GrafanaWebhookStats {
+  webhook_url: string;
+  received: number;
+  opened: number;
+  correlated: number;
+  resolved: number;
+  llm_skipped: number;
+  events: GrafanaWebhookEvent[];
+}
+
+export interface LearningSyncResult {
+  repo: string;
+  synced: number;
+  skipped: number;
+  total_catalog_entries: number;
+  synced_at: string;
 }

@@ -1,4 +1,4 @@
-import { BarChart3, CheckCircle2, Play, XCircle } from 'lucide-react';
+import { BarChart3, CheckCircle2, Clock, Coins, Play, Sparkles, XCircle } from 'lucide-react';
 import type { EvalCompareReport } from '../types';
 
 interface Props {
@@ -7,7 +7,25 @@ interface Props {
   running: boolean;
 }
 
+function formatLatency(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '0ms';
+  if (ms >= 1000) return `${(ms / 1000).toFixed(2)}s`;
+  return `${Math.round(ms)}ms`;
+}
+
+function formatSignedCost(delta: number): string {
+  if (Math.abs(delta) < 0.00005) return '$0.0000';
+  return `${delta > 0 ? '+' : '-'}$${Math.abs(delta).toFixed(4)}`;
+}
+
 export function EvalDashboard({ report, onRunCompare, running }: Props) {
+  const recalledCount = report ? report.results.filter((r) => r.fulcrum_recalled).length : 0;
+  const fullInvestigations = report ? report.results.length - recalledCount : 0;
+  const recallRatePct = report && report.results.length > 0 ? Math.round((recalledCount / report.results.length) * 100) : 0;
+  const latencyDeltaMs = report ? report.fulcrum_avg_ms - report.baseline_avg_ms : 0;
+  const tokenDelta = report ? report.fulcrum_total_tokens - report.baseline_total_tokens : 0;
+  const costDelta = report ? report.fulcrum_total_cost_usd - report.baseline_total_cost_usd : 0;
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -20,7 +38,7 @@ export function EvalDashboard({ report, onRunCompare, running }: Props) {
           </h1>
           <p className="mt-1 text-sm text-[#8a8f98]">
             Compare Fulcrum + Gemini (<code className="text-[#828fff]">what_changed</code> + ReAct tools + adversarial
-            verify) vs. single raw-log Gemini prompt baseline across {report?.total_scenarios ?? 14} fault scenarios.
+            verify) vs. single raw-log Gemini prompt baseline across {report?.total_scenarios ?? 'all'} fault scenarios.
           </p>
         </div>
         <button
@@ -59,7 +77,8 @@ export function EvalDashboard({ report, onRunCompare, running }: Props) {
       {!report ? (
         <div className="linear-panel p-10 text-center text-sm text-[#8a8f98]">
           <BarChart3 className="mx-auto mb-3 h-8 w-8 text-[#5e6ad2]" />
-          Click <strong className="text-[#f7f8f8]">Run Baseline Comparison</strong> above to evaluate all 12 documented fault scenarios.
+          Click <strong className="text-[#f7f8f8]">Run Baseline Comparison</strong> above to evaluate all documented
+          fault scenarios.
         </div>
       ) : (
         <>
@@ -100,6 +119,81 @@ export function EvalDashboard({ report, onRunCompare, running }: Props) {
             </div>
           </div>
 
+          {/* Self-Improvement & Recall Breakdown */}
+          <div className="linear-panel p-4">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.06em] text-[#8a8f98]">
+                <Sparkles className="h-3.5 w-3.5 text-[#828fff]" />
+                Self-Improvement &amp; Recall Breakdown
+              </div>
+              <span className="font-mono text-[11px] text-[#62666d]">
+                {report.results.length} measured scenarios
+              </span>
+            </div>
+            <div className="grid gap-3 md:grid-cols-3">
+              <div className="rounded-[8px] border border-[#23252a] bg-[#0b0c0e] p-3.5">
+                <div className="flex items-center justify-between text-[11px] text-[#8a8f98]">
+                  <span>Recalled vs Full Investigations</span>
+                  <span className="font-mono text-[#828fff]">{recallRatePct}% recall</span>
+                </div>
+                <div className="mt-1.5 flex items-baseline gap-2">
+                  <span className="font-mono text-lg font-semibold text-[#f7f8f8]">{recalledCount} recalled</span>
+                  <span className="text-xs text-[#62666d]">· {fullInvestigations} full</span>
+                </div>
+                <div className="mt-1 text-[11px] text-[#62666d]">
+                  Short-circuited from verified incident memory
+                </div>
+              </div>
+
+              <div className="rounded-[8px] border border-[#23252a] bg-[#0b0c0e] p-3.5">
+                <div className="flex items-center justify-between text-[11px] text-[#8a8f98]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Clock className="h-3 w-3 text-[#8a8f98]" /> Average Latency
+                  </span>
+                  <span className={`font-mono ${latencyDeltaMs <= 0 ? 'text-[#27a644]' : 'text-amber-300'}`}>
+                    {latencyDeltaMs > 0 ? '+' : ''}
+                    {formatLatency(latencyDeltaMs)} vs base
+                  </span>
+                </div>
+                <div className="mt-1.5 flex items-baseline gap-2">
+                  <span className="font-mono text-lg font-semibold text-[#f7f8f8]">
+                    {formatLatency(report.fulcrum_avg_ms)}
+                  </span>
+                  <span className="text-xs text-[#62666d]">
+                    vs {formatLatency(report.baseline_avg_ms)} baseline
+                  </span>
+                </div>
+                <div className="mt-1 text-[11px] text-[#62666d]">
+                  End-to-end investigation &amp; verification avg
+                </div>
+              </div>
+
+              <div className="rounded-[8px] border border-[#23252a] bg-[#0b0c0e] p-3.5">
+                <div className="flex items-center justify-between text-[11px] text-[#8a8f98]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Coins className="h-3 w-3 text-[#8a8f98]" /> Token &amp; Cost Efficiency
+                  </span>
+                  <span className={`font-mono ${costDelta <= 0 ? 'text-[#27a644]' : 'text-[#d0d6e0]'}`}>
+                    {formatSignedCost(costDelta)}
+                  </span>
+                </div>
+                <div className="mt-1.5 flex items-baseline gap-2">
+                  <span className="font-mono text-lg font-semibold text-[#f7f8f8]">
+                    {report.fulcrum_total_tokens.toLocaleString()} tok
+                  </span>
+                  <span className="text-xs text-[#62666d]">
+                    vs {report.baseline_total_tokens.toLocaleString()} base
+                  </span>
+                </div>
+                <div className="mt-1 font-mono text-[11px] text-[#62666d]">
+                  Δ {tokenDelta > 0 ? '+' : ''}
+                  {tokenDelta.toLocaleString()} tok · ${report.fulcrum_total_cost_usd.toFixed(4)} vs $
+                  {report.baseline_total_cost_usd.toFixed(4)}
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div className="linear-panel overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
@@ -115,11 +209,23 @@ export function EvalDashboard({ report, onRunCompare, running }: Props) {
                 </thead>
                 <tbody className="divide-y divide-[#23252a]">
                   {report.results.map((row) => (
-                    <tr key={row.scenario_id} className="hover:bg-[#141516]">
+                    <tr
+                      key={row.scenario_id}
+                      className={`hover:bg-[#141516] ${row.fulcrum_recalled ? 'bg-[#5e6ad2]/[0.04]' : ''}`}
+                    >
                       <td className="px-5 py-3.5 font-medium text-[#828fff]">
-                        <div>{row.scenario_id}</div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span>{row.scenario_id}</span>
+                          {row.fulcrum_recalled && (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-[#5e6ad2]/40 bg-[#5e6ad2]/15 px-2 py-0.5 text-[10px] font-medium text-[#b8c0ff]">
+                              <Sparkles className="h-2.5 w-2.5" />
+                              Recalled
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[11px] text-[#62666d]">
-                          {row.fulcrum_calls} calls · {row.fulcrum_tokens.toLocaleString()} tok
+                          {row.fulcrum_calls} calls · {row.fulcrum_tokens.toLocaleString()} tok ·{' '}
+                          {formatLatency(row.fulcrum_duration_ms)}
                         </div>
                       </td>
                       <td className="px-5 py-3.5">

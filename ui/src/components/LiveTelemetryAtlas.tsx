@@ -1,36 +1,59 @@
+import { mapFocus } from '../mapFocus';
+import {
+  Globe,
+  Boxes,
+  CreditCard,
+  ShoppingCart,
+  Truck,
+  Database,
+  Coins,
+  Waypoints,
+  Package,
+  Maximize2,
+  Minimize2,
+  Pause,
+  Play,
+  X,
+  ChevronDown,
+} from 'lucide-react';
+import './atlas.css';
+import type { Graph } from '../discover';
+import { serviceId } from '../boutique';
+import { expired, latest } from '../graphState';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Activity, AlertTriangle, ExternalLink, GitBranch, RotateCcw, Search, Sparkles, Zap } from 'lucide-react';
+import { sandbox } from '../workspace';
+import {
+  Activity,
+  AlertTriangle,
+  ExternalLink,
+  GitBranch,
+  RotateCcw,
+  Search,
+  Sparkles,
+  Zap,
+} from 'lucide-react';
 import { api } from '../api';
-import type { BoutiqueChaosStatus, ServiceBucket, ServiceEdge, ServiceTelemetry, TelemetrySnapshot } from '../types';
+import type {
+  IncidentRecord,
+  BoutiqueChaosStatus,
+  ServiceBucket,
+  ServiceEdge,
+  ServiceTelemetry,
+  TelemetrySnapshot,
+} from '../types';
 
 interface Props {
-  onInvestigate?: (prompt: string) => void;
+  project?: Graph;
+  notification: (snap: TelemetrySnapshot) => React.ReactNode;
+  inputs?: (snap: TelemetrySnapshot) => React.ReactNode;
+  service: string;
+  onService: (name: string) => void;
+  inspector: (snapshot: TelemetrySnapshot, name: string) => React.ReactNode;
+  onSnapshot?: (snapshot: TelemetrySnapshot | null) => void;
+  onDetected?: (incident: IncidentRecord, fault: string, snap: TelemetrySnapshot) => void;
+  onResearchDetected?: (fault: string) => boolean;
+  onInvestigate?: (prompt: string, target: string, snapshot: TelemetrySnapshot) => void;
 }
-
-const DEFAULT_SERVICES: ServiceTelemetry[] = [
-  { name: 'frontend', layer: 'ENTRY', role: 'GATEWAY', status: 'healthy', is_origin: false, rps: 8.05, error_pct: 0, peak_error_pct: 0, p95_ms: 724, baseline_p95_ms: 724, buckets: [] },
-  { name: 'checkout', layer: 'L1', role: 'ORCHESTRATOR', status: 'healthy', is_origin: false, rps: 1.96, error_pct: 0, peak_error_pct: 0, p95_ms: 420, baseline_p95_ms: 420, buckets: [] },
-  { name: 'recommendation', layer: 'L1', role: 'SERVICE', status: 'healthy', is_origin: false, rps: 8.11, error_pct: 0, peak_error_pct: 0, p95_ms: 241, baseline_p95_ms: 241, buckets: [] },
-  { name: 'cart', layer: 'L2', role: 'SERVICE', status: 'healthy', is_origin: false, rps: 10.22, error_pct: 0, peak_error_pct: 0, p95_ms: 24, baseline_p95_ms: 24, buckets: [] },
-  { name: 'payment', layer: 'L2', role: 'INTEGRATION', status: 'healthy', is_origin: false, rps: 1.96, error_pct: 0, peak_error_pct: 0, p95_ms: 24, baseline_p95_ms: 24, buckets: [] },
-  { name: 'shipping', layer: 'L2', role: 'INTEGRATION', status: 'healthy', is_origin: false, rps: 0.07, error_pct: 0, peak_error_pct: 0, p95_ms: 90, baseline_p95_ms: 90, buckets: [] },
-  { name: 'catalog', layer: 'L2', role: 'SERVICE', status: 'healthy', is_origin: false, rps: 18.02, error_pct: 0, peak_error_pct: 0, p95_ms: 212, baseline_p95_ms: 212, buckets: [] },
-  { name: 'currency', layer: 'DOWNSTREAM', role: 'SHARED SERVICE', status: 'healthy', is_origin: false, rps: 18.27, error_pct: 0, peak_error_pct: 0, p95_ms: 24, baseline_p95_ms: 24, buckets: [] },
-  { name: 'inventory', layer: 'DOWNSTREAM', role: 'DATA SERVICE', status: 'healthy', is_origin: false, rps: 18.38, error_pct: 0, peak_error_pct: 0, p95_ms: 24, baseline_p95_ms: 24, buckets: [] },
-];
-
-const DEFAULT_EDGES: ServiceEdge[] = [
-  { from: 'frontend', to: 'checkout', rps: 2.0, error_pct: 0, healthy: true },
-  { from: 'frontend', to: 'recommendation', rps: 8.1, error_pct: 0, healthy: true },
-  { from: 'frontend', to: 'catalog', rps: 7.2, error_pct: 0, healthy: true },
-  { from: 'checkout', to: 'cart', rps: 3.6, error_pct: 0, healthy: true },
-  { from: 'checkout', to: 'payment', rps: 2.0, error_pct: 0, healthy: true },
-  { from: 'checkout', to: 'shipping', rps: 3.9, error_pct: 0, healthy: true },
-  { from: 'recommendation', to: 'catalog', rps: 7.0, error_pct: 0, healthy: true },
-  { from: 'cart', to: 'inventory', rps: 10.2, error_pct: 0, healthy: true },
-  { from: 'catalog', to: 'inventory', rps: 18.0, error_pct: 0, healthy: true },
-  { from: 'catalog', to: 'currency', rps: 18.0, error_pct: 0, healthy: true },
-];
 
 const LABELED_EDGES = new Set([
   'frontend>checkout',
@@ -83,7 +106,13 @@ function fmtClockTime(iso?: string): string {
 function layerForService(svc: ServiceTelemetry): 'ENTRY' | 'L1' | 'L2' | 'DOWNSTREAM' {
   if (svc.layer === 'ENTRY' || svc.name === 'frontend' || svc.name === 'storefront') return 'ENTRY';
   if (svc.layer === 'L1' || svc.name === 'checkout' || svc.name === 'recommendation') return 'L1';
-  if (svc.layer === 'DOWNSTREAM' || svc.name === 'currency' || svc.name === 'inventory' || svc.name === 'redis') return 'DOWNSTREAM';
+  if (
+    svc.layer === 'DOWNSTREAM' ||
+    svc.name === 'currency' ||
+    svc.name === 'inventory' ||
+    svc.name === 'redis'
+  )
+    return 'DOWNSTREAM';
   return 'L2';
 }
 
@@ -117,7 +146,14 @@ function MiniNodeSparkline({ buckets, isError }: { buckets: ServiceBucket[]; isE
     .join(' ');
   return (
     <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="block">
-      <polyline fill="none" stroke={stroke} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" points={pts} />
+      <polyline
+        fill="none"
+        stroke={stroke}
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        points={pts}
+      />
     </svg>
   );
 }
@@ -190,7 +226,9 @@ function LargeMetricChart({ title, buckets, baselineLatencyMs, hoverIdx, onHover
     return { x, y, v, b: series[i] };
   });
 
-  const linePath = coords.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
+  const linePath = coords
+    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+    .join(' ');
   const areaPath =
     coords.length > 0
       ? `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} ${(padT + innerH).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(padT + innerH).toFixed(1)} Z`
@@ -231,7 +269,14 @@ function LargeMetricChart({ title, buckets, baselineLatencyMs, hoverIdx, onHover
           return (
             <g key={frac}>
               <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="#1d1f24" strokeWidth="1" />
-              <text x={padL - 6} y={y + 3.5} textAnchor="end" fill="#62666d" fontSize="10" fontFamily="ui-monospace, monospace">
+              <text
+                x={padL - 6}
+                y={y + 3.5}
+                textAnchor="end"
+                fill="#62666d"
+                fontSize="10"
+                fontFamily="ui-monospace, monospace"
+              >
                 {formatTick(yMax * frac)}
               </text>
             </g>
@@ -249,7 +294,13 @@ function LargeMetricChart({ title, buckets, baselineLatencyMs, hoverIdx, onHover
               strokeWidth="1"
               strokeDasharray="4 4"
             />
-            <text x={W - padR - 2} y={baselineY - 4} textAnchor="end" fill={kind === 'error' ? '#e5534b' : '#8a8f98'} fontSize="9.5">
+            <text
+              x={W - padR - 2}
+              y={baselineY - 4}
+              textAnchor="end"
+              fill={kind === 'error' ? '#e5534b' : '#8a8f98'}
+              fontSize="9.5"
+            >
               {kind === 'error' ? 'SLO 5%' : 'baseline'}
             </text>
           </g>
@@ -282,20 +333,49 @@ function LargeMetricChart({ title, buckets, baselineLatencyMs, hoverIdx, onHover
         )}
 
         {active && (
-          <line x1={active.x} y1={padT} x2={active.x} y2={padT + innerH} stroke="rgba(255,255,255,0.28)" strokeWidth="1" strokeDasharray="2 2" />
+          <line
+            x1={active.x}
+            y1={padT}
+            x2={active.x}
+            y2={padT + innerH}
+            stroke="rgba(255,255,255,0.28)"
+            strokeWidth="1"
+            strokeDasharray="2 2"
+          />
         )}
 
         {peakVal > 0 && coords[peakIdx] && (
-          <circle cx={coords[peakIdx].x} cy={coords[peakIdx].y} r="3.5" fill={strokeColor} stroke="#0c0d0f" strokeWidth="1.2" />
+          <circle
+            cx={coords[peakIdx].x}
+            cy={coords[peakIdx].y}
+            r="3.5"
+            fill={strokeColor}
+            stroke="#0c0d0f"
+            strokeWidth="1.2"
+          />
         )}
         {coords.length > 0 && (
-          <circle cx={coords[coords.length - 1].x} cy={coords[coords.length - 1].y} r="3.5" fill="#f7f8f8" stroke="#0c0d0f" strokeWidth="1.2" />
+          <circle
+            cx={coords[coords.length - 1].x}
+            cy={coords[coords.length - 1].y}
+            r="3.5"
+            fill="#f7f8f8"
+            stroke="#0c0d0f"
+            strokeWidth="1.2"
+          />
         )}
 
         <text x={padL} y={H - 2} fill="#62666d" fontSize="9.5" fontFamily="ui-monospace, monospace">
           {startTs}
         </text>
-        <text x={W - padR} y={H - 2} textAnchor="end" fill="#62666d" fontSize="9.5" fontFamily="ui-monospace, monospace">
+        <text
+          x={W - padR}
+          y={H - 2}
+          textAnchor="end"
+          fill="#62666d"
+          fontSize="9.5"
+          fontFamily="ui-monospace, monospace"
+        >
           {endTs}
         </text>
       </svg>
@@ -351,7 +431,9 @@ function ServiceTelemetryCard({
                   : 'border-[#27a644]/40 bg-[#27a644]/10 text-[#66d98a]'
             }`}
           >
-            <span className={`h-2 w-2 rounded-full ${failing ? 'bg-rose-500' : slow ? 'bg-amber-400' : 'bg-[#27a644]'}`} />
+            <span
+              className={`h-2 w-2 rounded-full ${failing ? 'bg-rose-500' : slow ? 'bg-amber-400' : 'bg-[#27a644]'}`}
+            />
             {failing ? 'Errors' : slow ? 'Slow' : 'Healthy'}
           </span>
           {onInvestigate && failing && (
@@ -376,14 +458,18 @@ function ServiceTelemetryCard({
           <div className="mt-0.5 font-mono text-2xl font-bold text-[#f7f8f8]">
             {svc.error_pct.toFixed(svc.error_pct >= 10 ? 0 : 1)}%
           </div>
-          <div className={`mt-0.5 font-mono text-[11px] ${errDelta > 0 ? 'text-rose-400' : 'text-[#62666d]'}`}>
+          <div
+            className={`mt-0.5 font-mono text-[11px] ${errDelta > 0 ? 'text-rose-400' : 'text-[#62666d]'}`}
+          >
             {errDelta > 0 ? `▲ ${errDelta.toFixed(1)} pts` : '≈ baseline'}
           </div>
         </div>
         <div>
           <div className="text-[11px] text-[#8a8f98]">p95 latency</div>
           <div className="mt-0.5 font-mono text-2xl font-bold text-[#f7f8f8]">{Math.round(svc.p95_ms)}ms</div>
-          <div className={`mt-0.5 font-mono text-[11px] ${latDelta > 15 ? 'text-amber-300' : latDelta < -10 ? 'text-[#27a644]' : 'text-[#62666d]'}`}>
+          <div
+            className={`mt-0.5 font-mono text-[11px] ${latDelta > 15 ? 'text-amber-300' : latDelta < -10 ? 'text-[#27a644]' : 'text-[#62666d]'}`}
+          >
             {latDelta === 0 ? '≈ baseline' : latDelta > 0 ? `▲ +${latDelta}ms` : `▼ ${Math.abs(latDelta)}ms`}
           </div>
         </div>
@@ -395,22 +481,67 @@ function ServiceTelemetryCard({
       </div>
 
       <div className="mt-4 space-y-4">
-        <LargeMetricChart title="Error ratio · 100s" buckets={svc.buckets || []} baselineLatencyMs={baselineLat} hoverIdx={hoverIdx} onHoverIdx={setHoverIdx} kind="error" />
-        <LargeMetricChart title="p95 latency · 100s" buckets={svc.buckets || []} baselineLatencyMs={baselineLat} hoverIdx={hoverIdx} onHoverIdx={setHoverIdx} kind="latency" />
-        <LargeMetricChart title="Requests/s · 100s" buckets={svc.buckets || []} baselineLatencyMs={baselineLat} hoverIdx={hoverIdx} onHoverIdx={setHoverIdx} kind="rps" />
+        <LargeMetricChart
+          title="Error ratio · 100s"
+          buckets={svc.buckets || []}
+          baselineLatencyMs={baselineLat}
+          hoverIdx={hoverIdx}
+          onHoverIdx={setHoverIdx}
+          kind="error"
+        />
+        <LargeMetricChart
+          title="p95 latency · 100s"
+          buckets={svc.buckets || []}
+          baselineLatencyMs={baselineLat}
+          hoverIdx={hoverIdx}
+          onHoverIdx={setHoverIdx}
+          kind="latency"
+        />
+        <LargeMetricChart
+          title="Requests/s · 100s"
+          buckets={svc.buckets || []}
+          baselineLatencyMs={baselineLat}
+          hoverIdx={hoverIdx}
+          onHoverIdx={setHoverIdx}
+          kind="rps"
+        />
       </div>
     </div>
   );
 }
 
-export function LiveTelemetryAtlas({ onInvestigate }: Props) {
-  const [snap, setSnap] = useState<TelemetrySnapshot | null>(null);
+export function LiveTelemetryAtlas({
+  project,
+  notification,
+  inputs,
+  service,
+  onService,
+  inspector,
+  onSnapshot,
+  onInvestigate,
+  onDetected,
+  onResearchDetected,
+}: Props) {
+  const [frame, setSnap] = useState<TelemetrySnapshot | null>(null);
+  const [now, tick] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => tick(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const stale = frame && expired(frame, now);
+  const snap = stale ? null : frame;
+  useEffect(() => {
+    onSnapshot?.(snap);
+    return () => onSnapshot?.(null);
+  }, [snap, onSnapshot]);
+  const [faultError, setFaultError] = useState('');
   const [chaos, setChaos] = useState<BoutiqueChaosStatus | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [chaosBusy, setChaosBusy] = useState(false);
-  const [selectedService, setSelectedService] = useState<string | null>(null);
-  const [edgeGeoms, setEdgeGeoms] = useState<ComputedEdgeGeom[]>([]);
-  const [canvasSize, setCanvasSize] = useState({ w: 1000, h: 420 });
+  const selectedService = serviceId(service);
+  const setSelectedService = (name: string | null) => onService(name ?? '');
+  const [geometry, setEdgeGeoms] = useState<ComputedEdgeGeom[]>([]);
+
   const [hoverHeat, setHoverHeat] = useState<{
     svc: string;
     ts: string;
@@ -420,13 +551,40 @@ export function LiveTelemetryAtlas({ onInvestigate }: Props) {
     also: string[];
   } | null>(null);
 
+  const mapRef = useRef<HTMLElement>(null);
+  const [expanded, expand] = useState(false);
+  const [impact, showImpact] = useState(false);
+  const [hovered, hoverNode] = useState('');
+  const [motion, animate] = useState(() => !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const [visible, setVisible] = useState(true);
+  const faultMenu = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const update = () => expand(document.fullscreenElement === mapRef.current);
+    const dismiss = (e: Event) => {
+      if (faultMenu.current && !faultMenu.current.contains(e.target as Node)) faultMenu.current.open = false;
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && faultMenu.current) faultMenu.current.open = false;
+    };
+    document.addEventListener('fullscreenchange', update);
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('fullscreenchange', update);
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('keydown', escape);
+    };
+  }, []);
+  useEffect(() => {
+    if (!selectedService) showImpact(false);
+  }, [selectedService]);
   const canvasRef = useRef<HTMLDivElement>(null);
   const nodeRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   const refreshSnap = useCallback(() => {
     api
       .getTelemetry()
-      .then((d) => setSnap(d))
+      .then((d) => setSnap((old) => latest(old, d)))
       .catch(() => {});
     api
       .getChaosStatus()
@@ -448,12 +606,19 @@ export function LiveTelemetryAtlas({ onInvestigate }: Props) {
       if (!active) return;
       try {
         const next = JSON.parse(rawData) as TelemetrySnapshot;
-        setSnap(next);
+        setSnap((old) => latest(old, next));
       } catch {
         // ignore malformed SSE chunk
       }
     };
 
+    if (sandbox()) {
+      const timer = window.setInterval(refreshSnap, 2000);
+      return () => {
+        active = false;
+        window.clearInterval(timer);
+      };
+    }
     const es = new EventSource('/api/telemetry/stream');
     // Backend emits named SSE frames ("event: telemetry"); handle both named and unnamed frames.
     es.addEventListener('telemetry', (ev) => handleFrame((ev as MessageEvent).data));
@@ -465,12 +630,34 @@ export function LiveTelemetryAtlas({ onInvestigate }: Props) {
   }, [autoRefresh, refreshSnap]);
 
   const triggerQuickChaos = async (fault: string) => {
+    if (faultMenu.current) faultMenu.current.open = false;
     setChaosBusy(true);
     try {
-      await api.injectChaosFault(fault, false);
-      refreshSnap();
-    } catch {
-      // handled gracefully via refresh
+      setFaultError('');
+      const result = await api.injectChaosFault(fault, fault !== 'recover');
+      void refreshSnap();
+      if (result.incident) {
+        const next = await api.getTelemetry().catch(() => null);
+        if (next) setSnap((old) => latest(old, next));
+        onDetected?.(
+          result.incident,
+          fault,
+          next ?? {
+            checked_at: result.incident.started_at,
+            healthy: false,
+            running: false,
+            http_status: 0,
+            services: [],
+            edges: [],
+            containers: [],
+            events: [],
+            error: 'Telemetry unavailable',
+          },
+        );
+      } else if (fault !== 'recover')
+        setFaultError(result.trigger_error || 'No incident was created. Check the monitor.');
+    } catch (error) {
+      setFaultError(error instanceof Error ? error.message : 'Could not run this experiment.');
     } finally {
       setChaosBusy(false);
     }
@@ -478,14 +665,23 @@ export function LiveTelemetryAtlas({ onInvestigate }: Props) {
 
   const services = useMemo<ServiceTelemetry[]>(() => {
     const raw = snap?.services ?? [];
-    return raw.length > 0 ? raw : DEFAULT_SERVICES;
+    return [...raw].sort((a, b) => a.name.localeCompare(b.name));
   }, [snap]);
 
   const edges = useMemo<ServiceEdge[]>(() => {
     const raw = snap?.edges ?? [];
-    return raw.length > 0 ? raw : DEFAULT_EDGES;
+    return raw;
   }, [snap]);
 
+  // Traffic samples change every poll. Measure the DOM only when the topology or card size changes.
+  const topologyKey = JSON.stringify([
+    services.map((s) => [s.name, layerForService(s)]),
+    edges.map((e) => [e.from, e.to]),
+  ]);
+  const edgeRef = useRef(edges);
+  useLayoutEffect(() => {
+    edgeRef.current = edges;
+  }, [edges]);
   const recomputeEdges = useCallback(() => {
     const box = canvasRef.current;
     if (!box) return;
@@ -493,7 +689,7 @@ export function LiveTelemetryAtlas({ onInvestigate }: Props) {
     if (boxRect.width < 10 || boxRect.height < 10) return;
 
     const nextGeoms: ComputedEdgeGeom[] = [];
-    for (const edge of edges) {
+    for (const edge of edgeRef.current) {
       const fromEl = nodeRefs.current[edge.from];
       const toEl = nodeRefs.current[edge.to];
       if (!fromEl || !toEl) continue;
@@ -518,9 +714,9 @@ export function LiveTelemetryAtlas({ onInvestigate }: Props) {
       const isErr = !edge.healthy || edge.error_pct >= 5;
       nextGeoms.push({ key: `${edge.from}>${edge.to}`, edge, d, midX, midY, isErr });
     }
-    setCanvasSize({ w: Math.round(boxRect.width), h: Math.round(boxRect.height) });
+
     setEdgeGeoms(nextGeoms);
-  }, [edges]);
+  }, []);
 
   useLayoutEffect(() => {
     recomputeEdges();
@@ -528,20 +724,81 @@ export function LiveTelemetryAtlas({ onInvestigate }: Props) {
     if (!box) return;
     const ro = new ResizeObserver(() => recomputeEdges());
     ro.observe(box);
+    for (const card of Object.values(nodeRefs.current)) if (card) ro.observe(card);
     return () => ro.disconnect();
-  }, [recomputeEdges, services]);
+  }, [recomputeEdges, topologyKey]);
 
+  const edgeGeoms = useMemo(() => {
+    const samples = new Map(edges.map((edge) => [edge.from + '>' + edge.to, edge]));
+    return geometry.flatMap((g) => {
+      const edge = samples.get(g.key);
+      return edge ? [{ ...g, edge, isErr: !edge.healthy || edge.error_pct >= 5 }] : [];
+    });
+  }, [geometry, edges]);
+  const loaded = !!snap && services.length > 0;
+  useEffect(() => {
+    if (!loaded || !canvasRef.current) return;
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting));
+    observer.observe(canvasRef.current);
+    return () => observer.disconnect();
+  }, [loaded]);
+  const focus = mapFocus(edges, selectedService);
+  const active = selectedService || hovered;
+  const emphasis = (e: ServiceEdge) =>
+    impact && selectedService
+      ? focus.links.has(e.from + '>' + e.to)
+      : !!active && (e.from === active || e.to === active);
+  useEffect(() => {
+    const card = nodeRefs.current[selectedService];
+    const scroller = canvasRef.current?.parentElement;
+    if (!card || !scroller) return;
+    const center = () => {
+      const a = card.getBoundingClientRect(),
+        b = scroller.getBoundingClientRect();
+      if (a.left < b.left || a.right > b.right)
+        scroller.scrollLeft += a.left - b.left - (b.width - a.width) / 2;
+    };
+    const ro = new ResizeObserver(center);
+    ro.observe(scroller);
+    center();
+    return () => ro.disconnect();
+  }, [selectedService, loaded]);
   const totalRps = services.reduce((acc, s) => acc + s.rps, 0);
   const failingCount = services.filter((s) => s.status !== 'healthy').length;
+  const research = (prompt: string, target: string) => snap && onInvestigate?.(prompt, target, snap);
   const originSvc = services.find((s) => s.is_origin)?.name || '';
+  useEffect(() => {
+    showImpact(!!originSvc && selectedService === originSvc);
+  }, [selectedService, originSvc]);
   const worstSvc = useMemo(() => [...services].sort((a, b) => b.error_pct - a.error_pct)[0], [services]);
+
+  // Aurora-inspired Impact Radius & Single Point of Failure (SPOF) analysis computed strictly from live edges.
+  const { callersBySvc, depsBySvc, spofSet } = useMemo(() => {
+    const callers = new Map<string, string[]>();
+    const deps = new Map<string, string[]>();
+    for (const e of edges) {
+      callers.set(e.to, [...(callers.get(e.to) ?? []), e.from]);
+      deps.set(e.from, [...(deps.get(e.from) ?? []), e.to]);
+    }
+    const spofs = new Set<string>();
+    for (const [svc, list] of callers.entries()) {
+      if (list.length >= 2) spofs.add(svc);
+    }
+    return { callersBySvc: callers, depsBySvc: deps, spofSet: spofs };
+  }, [edges]);
+  const focusSvc = selectedService || originSvc || '';
+  const focusCallers = focusSvc ? callersBySvc.get(focusSvc) ?? [] : [];
+  const focusDeps = focusSvc ? depsBySvc.get(focusSvc) ?? [] : [];
 
   const entryNodes = services.filter((s) => layerForService(s) === 'ENTRY');
   const l1Nodes = services.filter((s) => layerForService(s) === 'L1');
   const l2Nodes = services.filter((s) => layerForService(s) === 'L2');
   const downNodes = services.filter((s) => layerForService(s) === 'DOWNSTREAM');
 
-  const heatmapServices = useMemo(() => [...services].sort((a, b) => a.name.localeCompare(b.name)), [services]);
+  const heatmapServices = useMemo(
+    () => [...services].sort((a, b) => a.name.localeCompare(b.name)),
+    [services],
+  );
   const sortedBySeverity = useMemo(
     () =>
       [...services].sort((a, b) => {
@@ -560,6 +817,34 @@ export function LiveTelemetryAtlas({ onInvestigate }: Props) {
     const isErr = isFailingStatus(svc.status) || svc.error_pct >= 5;
     const isSlow = !isErr && isDegradedStatus(svc.status);
     const selected = selectedService === svc.name;
+    const related =
+      selected ||
+      (!impact && hovered === svc.name) ||
+      edges.some((e) => emphasis(e) && (e.from === svc.name || e.to === svc.name));
+    const Glyph =
+      (
+        {
+          frontend: Globe,
+          checkout: ShoppingCart,
+          cart: ShoppingCart,
+          payment: CreditCard,
+          shipping: Truck,
+          catalog: Package,
+          currency: Coins,
+          inventory: Database,
+          recommendation: Waypoints,
+        } as Record<string, typeof Globe>
+      )[svc.name] ?? Boxes;
+    const state =
+      svc.status === 'offline'
+        ? 'unknown'
+        : svc.status === 'down'
+          ? 'down'
+          : isSlow
+            ? 'degraded'
+            : isErr
+              ? 'errors'
+              : 'healthy';
 
     return (
       <div
@@ -567,8 +852,22 @@ export function LiveTelemetryAtlas({ onInvestigate }: Props) {
         ref={(el) => {
           nodeRefs.current[svc.name] = el;
         }}
+        onMouseEnter={() => hoverNode(svc.name)}
+        onMouseLeave={() => hoverNode('')}
+        data-map-state={state}
+        data-muted={!!active && !related}
+        role="button"
+        tabIndex={0}
+        aria-label={'Inspect ' + svc.name}
+        aria-pressed={selected}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setSelectedService(selected ? null : svc.name);
+          }
+        }}
         onClick={() => setSelectedService(selected ? null : svc.name)}
-        className={`relative cursor-pointer rounded-[12px] border p-3.5 transition ${
+        className={`atlas-node relative cursor-pointer rounded-[12px] border p-2.5 transition ${
           isErr
             ? 'border-rose-500/80 bg-[#170c0d] shadow-[0_0_24px_rgba(244,63,94,0.18)]'
             : isSlow
@@ -578,24 +877,22 @@ export function LiveTelemetryAtlas({ onInvestigate }: Props) {
                 : 'border-[#25272e] bg-[#101114] hover:border-[#3c404b]'
         }`}
       >
-        {svc.is_origin && (
-          <span className="absolute -top-2.5 right-3.5 rounded-full bg-rose-600 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.08em] text-white shadow">
-            ORIGIN
+        <div className="atlas-name">
+          <Glyph size={15} />
+          <strong>{svc.name}</strong>
+          {spofSet.has(svc.name) && (
+            <span
+              title={`Single point of failure — ${(callersBySvc.get(svc.name) ?? []).length} direct callers`}
+              className="ml-1 rounded border border-amber-500/35 bg-amber-500/10 px-1 py-0 text-[9px] font-mono font-medium uppercase text-amber-300"
+            >
+              SPOF
+            </span>
+          )}
+          <span title={state} aria-label={state}>
+            {svc.is_origin ? 'Origin' : state === 'healthy' ? '' : state}
           </span>
-        )}
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${isErr ? 'bg-rose-500' : isSlow ? 'bg-amber-400' : 'bg-[#27a644]'}`} />
-              <span className="whitespace-nowrap text-[13px] font-semibold text-[#f7f8f8]">{svc.name}</span>
-            </div>
-            <div className="mt-0.5 pl-4 whitespace-nowrap text-[9px] font-medium uppercase tracking-[0.06em] text-[#62666d]">
-              {svc.role || 'SERVICE'}
-            </div>
-          </div>
         </div>
-
-        <div className="mt-3 grid grid-cols-[minmax(44px,1fr)_minmax(42px,1fr)_minmax(46px,1fr)_48px] items-end gap-2">
+        <div className="atlas-metrics mt-3 grid grid-cols-[1fr_1fr_1fr_46px] items-end gap-1">
           <div className="min-w-0">
             <div className="text-[10px] text-[#62666d]">req/s</div>
             <div className="mt-0.5 font-mono text-[11px] font-semibold text-[#f7f8f8]">
@@ -604,18 +901,22 @@ export function LiveTelemetryAtlas({ onInvestigate }: Props) {
           </div>
           <div className="min-w-0">
             <div className="text-[10px] text-[#62666d]">errors</div>
-            <div className={`mt-0.5 font-mono text-[11px] font-semibold ${svc.error_pct >= 5 ? 'text-rose-400' : 'text-[#d0d6e0]'}`}>
+            <div
+              className={`mt-0.5 font-mono text-[11px] font-semibold ${svc.error_pct >= 5 ? 'text-rose-400' : 'text-[#d0d6e0]'}`}
+            >
               {svc.error_pct.toFixed(svc.error_pct >= 10 ? 0 : 1)}%
             </div>
           </div>
           <div className="min-w-0">
             <div className="text-[10px] text-[#62666d]">p95</div>
-            <div className={`mt-0.5 font-mono text-[11px] font-semibold ${svc.p95_ms >= 220 ? 'text-amber-300' : 'text-[#f7f8f8]'}`}>
+            <div
+              className={`mt-0.5 font-mono text-[11px] font-semibold ${svc.p95_ms >= 220 ? 'text-amber-300' : 'text-[#f7f8f8]'}`}
+            >
               {Math.round(svc.p95_ms)}ms
             </div>
           </div>
           <div className="flex flex-col items-end overflow-hidden">
-            <div className="whitespace-nowrap text-[9.5px] text-[#62666d]">errors 10m</div>
+            <div className="whitespace-nowrap text-[9.5px] text-[#62666d]">trend</div>
             <div className="mt-1">
               <MiniNodeSparkline buckets={svc.buckets || []} isError={isErr} />
             </div>
@@ -625,14 +926,36 @@ export function LiveTelemetryAtlas({ onInvestigate }: Props) {
     );
   };
 
+  if (!snap || !services.length)
+    return (
+      <div role="status" className="linear-inset p-4 text-sm text-zinc-300">
+        <strong>{stale ? 'Telemetry stale · health unknown' : 'Waiting for service telemetry'}</strong>
+        {frame && (
+          <p>
+            Last check {fmtClockTime(frame.checked_at)} · {frame.error || 'No current observations'}
+          </p>
+        )}
+        <button
+          className="mt-2 text-indigo-300"
+          onClick={() => {
+            setAutoRefresh(true);
+            refreshSnap();
+          }}
+        >
+          Refresh telemetry
+        </button>
+      </div>
+    );
   return (
     <div className="space-y-6">
+      {inputs?.(snap)}
       {/* 1. LIVE SERVICE MAP — Online Boutique 9-service architecture + Chaos Mesh controls */}
-      <section className="rounded-[12px] border border-[#23252a] bg-[#0b0c0e] p-5">
+      <section ref={mapRef} className="atlas-shell">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5 text-xs font-semibold uppercase tracking-[0.08em] text-[#8a8f98]">
             <GitBranch className="h-4 w-4 text-[#828fff]" />
-            LIVE SERVICE MAP · ONLINE BOUTIQUE
+            <span className="atlas-title">Online Boutique</span>
+            <span className="atlas-tag">{sandbox() ? 'Demo' : autoRefresh ? 'Live' : 'Paused'}</span>
             <a
               href={`https://github.com/${chaos?.repo || 'shree1071/online-boutique-chaos'}`}
               target="_blank"
@@ -643,7 +966,25 @@ export function LiveTelemetryAtlas({ onInvestigate }: Props) {
               <ExternalLink className="h-2.5 w-2.5" />
             </a>
           </div>
-          <div className="flex items-center gap-4 text-xs text-[#8a8f98]">
+          <div className="atlas-controls flex flex-wrap items-center gap-4 text-xs text-[#8a8f98]">
+            <select
+              className="max-w-40 rounded-md border border-zinc-700 bg-zinc-900 p-1.5 text-zinc-200"
+              aria-label="Find service"
+              value={selectedService}
+              onChange={(e) => onService(e.target.value)}
+            >
+              <option value="">All services</option>
+              {services.map((s) => (
+                <option key={s.name}>{s.name}</option>
+              ))}
+              {project?.nodes
+                .filter((n) => !services.some((s) => s.name === n))
+                .map((n) => (
+                  <option value={n} key={n}>
+                    {n} · GitHub only
+                  </option>
+                ))}
+            </select>
             <span className="font-mono">updated {fmtClockTime(snap?.checked_at)}</span>
             <label className="flex cursor-pointer items-center gap-1.5 text-[#d0d6e0]">
               <input
@@ -654,11 +995,31 @@ export function LiveTelemetryAtlas({ onInvestigate }: Props) {
               />
               Auto-refresh 2s
             </label>
+            <button
+              title={motion ? 'Pause traffic animation' : 'Animate traffic'}
+              aria-label={motion ? 'Pause traffic animation' : 'Animate traffic'}
+              onClick={() => animate(!motion)}
+            >
+              {motion ? <Pause size={14} /> : <Play size={14} />}
+            </button>
+            {document.fullscreenEnabled && (
+              <button
+                title={expanded ? 'Exit full screen' : 'Full screen'}
+                aria-label={expanded ? 'Exit full screen' : 'Full screen'}
+                onClick={() =>
+                  void (expanded ? document.exitFullscreen() : mapRef.current?.requestFullscreen())?.catch(
+                    () => setFaultError('Full screen unavailable'),
+                  )
+                }
+              >
+                {expanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+              </button>
+            )}
           </div>
         </div>
 
         {/* Summary pills + Quick Chaos Mesh Bar */}
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="atlas-summary flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="rounded-full border border-[#23252a] bg-[#121316] px-3 py-1 font-medium text-[#d0d6e0]">
               {services.length} services
@@ -677,52 +1038,92 @@ export function LiveTelemetryAtlas({ onInvestigate }: Props) {
               {failingCount > 0 ? `${failingCount} failing or slow` : 'All services healthy'}
             </span>
             {originSvc && (
-              <span className="rounded-full border border-rose-500/70 bg-rose-500/15 px-3 py-1 font-medium text-rose-200">
-                failure origin: <strong className="text-white">{originSvc}</strong>
-              </span>
+              <button
+                className="atlas-origin"
+                onClick={() => {
+                  onService(originSvc);
+                  showImpact(true);
+                }}
+              >
+                Origin · {originSvc} →
+              </button>
             )}
-            {worstSvc && worstSvc.error_pct > 0 && (
-              <span className="rounded-full border border-[#23252a] bg-[#121316] px-3 py-1 font-mono text-[#d0d6e0]">
-                worst error ratio: {worstSvc.name} {worstSvc.error_pct.toFixed(0)}%
+            {focusSvc && (focusCallers.length > 0 || focusDeps.length > 0) && (
+              <span
+                className="hidden items-center gap-1.5 rounded-full border border-[#25272e] bg-[#101114] px-2.5 py-1 text-[10px] text-[#9aa3b2] lg:inline-flex"
+                title={`Aurora-style impact radius for ${focusSvc}`}
+              >
+                <span className="font-mono text-[#c5cbff]">{focusSvc}</span>
+                {focusCallers.length > 0 && (
+                  <span>
+                    ← callers: <strong className="font-mono text-[#f7f8f8]">{focusCallers.join(', ')}</strong>
+                  </span>
+                )}
+                {focusDeps.length > 0 && (
+                  <span>
+                    → deps: <strong className="font-mono text-[#d0d6e0]">{focusDeps.join(', ')}</strong>
+                  </span>
+                )}
               </span>
             )}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-            <span className="mr-1 font-medium text-[#62666d]">Chaos Mesh:</span>
-            <button
-              disabled={chaosBusy}
-              onClick={() => void triggerQuickChaos('pod-kill')}
-              className={`inline-flex items-center gap-1 rounded-[6px] border px-2.5 py-1 font-medium transition ${
-                snap?.fault_mode === 'pod-kill'
-                  ? 'border-rose-500 bg-rose-500/20 text-rose-200'
-                  : 'border-[#26282e] bg-[#121316] text-[#d0d6e0] hover:border-rose-500/50'
-              }`}
-            >
-              <Zap className="h-3 w-3 text-rose-400" /> PodChaos (payment)
-            </button>
-            <button
-              disabled={chaosBusy}
-              onClick={() => void triggerQuickChaos('network-delay')}
-              className={`inline-flex items-center gap-1 rounded-[6px] border px-2.5 py-1 font-medium transition ${
-                snap?.fault_mode === 'network-delay'
-                  ? 'border-amber-500 bg-amber-500/20 text-amber-200'
-                  : 'border-[#26282e] bg-[#121316] text-[#d0d6e0] hover:border-amber-500/50'
-              }`}
-            >
-              <Zap className="h-3 w-3 text-amber-400" /> NetworkDelay
-            </button>
-            <button
-              disabled={chaosBusy}
-              onClick={() => void triggerQuickChaos('cpu-stress')}
-              className={`inline-flex items-center gap-1 rounded-[6px] border px-2.5 py-1 font-medium transition ${
-                snap?.fault_mode === 'cpu-stress'
-                  ? 'border-amber-500 bg-amber-500/20 text-amber-200'
-                  : 'border-[#26282e] bg-[#121316] text-[#d0d6e0] hover:border-amber-500/50'
-              }`}
-            >
-              <Zap className="h-3 w-3 text-amber-400" /> StressChaos (redis)
-            </button>
+            {faultError && (
+              <span role="alert" className="text-amber-300">
+                {faultError}
+              </span>
+            )}
+            {sandbox() && !failingCount && (
+              <button
+                className="rounded-md border border-rose-400/40 bg-rose-500/10 px-2.5 py-1 font-semibold text-rose-200"
+                disabled={chaosBusy}
+                onClick={() => void triggerQuickChaos('website')}
+              >
+                Simulate website outage
+              </button>
+            )}
+            <details className="atlas-fault" ref={faultMenu}>
+              <summary>
+                {sandbox() ? 'More scenarios' : 'Inject fault'}
+                <ChevronDown size={13} />
+              </summary>
+              <div>
+                <button
+                  disabled={chaosBusy}
+                  onClick={() => void triggerQuickChaos('pod-kill')}
+                  className={`inline-flex items-center gap-1 rounded-[6px] border px-2.5 py-1 font-medium transition ${
+                    snap?.fault_mode === 'pod-kill'
+                      ? 'border-rose-500 bg-rose-500/20 text-rose-200'
+                      : 'border-[#26282e] bg-[#121316] text-[#d0d6e0] hover:border-rose-500/50'
+                  }`}
+                >
+                  <Zap className="h-3 w-3 text-rose-400" /> PodChaos (payment)
+                </button>
+                <button
+                  disabled={chaosBusy}
+                  onClick={() => void triggerQuickChaos('network-delay')}
+                  className={`inline-flex items-center gap-1 rounded-[6px] border px-2.5 py-1 font-medium transition ${
+                    snap?.fault_mode === 'network-delay'
+                      ? 'border-amber-500 bg-amber-500/20 text-amber-200'
+                      : 'border-[#26282e] bg-[#121316] text-[#d0d6e0] hover:border-amber-500/50'
+                  }`}
+                >
+                  <Zap className="h-3 w-3 text-amber-400" /> NetworkDelay
+                </button>
+                <button
+                  disabled={chaosBusy}
+                  onClick={() => void triggerQuickChaos('cpu-stress')}
+                  className={`inline-flex items-center gap-1 rounded-[6px] border px-2.5 py-1 font-medium transition ${
+                    snap?.fault_mode === 'cpu-stress'
+                      ? 'border-amber-500 bg-amber-500/20 text-amber-200'
+                      : 'border-[#26282e] bg-[#121316] text-[#d0d6e0] hover:border-amber-500/50'
+                  }`}
+                >
+                  <Zap className="h-3 w-3 text-amber-400" /> StressChaos (redis)
+                </button>
+              </div>
+            </details>
             {failingCount > 0 && (
               <>
                 <button
@@ -735,13 +1136,15 @@ export function LiveTelemetryAtlas({ onInvestigate }: Props) {
                 {onInvestigate && (
                   <button
                     onClick={() =>
-                      onInvestigate(
+                      onResearchDetected?.(snap?.fault_mode ?? '') ||
+                      research(
                         `Live Chaos Mesh incident on Online Boutique: fault=${snap?.fault_mode || 'outage'}, origin=${originSvc || 'payment'}, error=${worstSvc?.error_pct.toFixed(1)}%. Inspect traces, logs, Chaos Mesh CRDs, and shree1071/online-boutique-chaos commits.`,
+                        originSvc || worstSvc?.name || 'payment',
                       )
                     }
                     className="inline-flex items-center gap-1 rounded-[6px] bg-[#5e6ad2] px-2.5 py-1 font-medium text-white hover:bg-[#6e7ae2]"
                   >
-                    <Search className="h-3 w-3" /> Investigate
+                    <Search className="h-3 w-3" /> Research issue
                   </button>
                 )}
               </>
@@ -749,127 +1152,178 @@ export function LiveTelemetryAtlas({ onInvestigate }: Props) {
           </div>
         </div>
 
-        {/* 4-column Online Boutique topology with live DOM-measured curved Bezier SVG paths */}
-        <div className="mt-5 overflow-x-auto rounded-[10px] border border-[#1a1c21] bg-[#090a0c]">
-          <div ref={canvasRef} className="relative min-w-[960px] p-5">
-          <svg
-            width={canvasSize.w}
-            height={canvasSize.h}
-            viewBox={`0 0 ${canvasSize.w} ${canvasSize.h}`}
-            className="pointer-events-none absolute inset-0 z-10 hidden md:block"
-          >
-            <defs>
-              <marker id="arrow-ok" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
-                <path d="M0,0 L6,3 L0,6 Z" fill="#3b82f6" />
-              </marker>
-              <marker id="arrow-err" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
-                <path d="M0,0 L6,3 L0,6 Z" fill="#ef4444" />
-              </marker>
-            </defs>
-
-            {edgeGeoms.map((g) => {
-              const strokeW = Math.min(4.2, Math.max(1.3, 1.1 + g.edge.rps / 5));
-              return (
-                <g key={g.key}>
-                  <path
-                    id={`ob-${g.key}`}
-                    d={g.d}
-                    fill="none"
-                    stroke={g.isErr ? '#ef4444' : '#334155'}
-                    strokeWidth={g.isErr ? Math.max(2.6, strokeW) : strokeW}
-                    opacity={g.isErr ? 0.95 : 0.72}
-                    markerEnd={g.isErr ? 'url(#arrow-err)' : 'url(#arrow-ok)'}
-                  />
-                  {g.edge.rps > 0 && (
-                    <circle r={g.isErr ? 3.5 : 2.8} fill={g.isErr ? '#f87171' : '#60a5fa'}>
-                      <animateMotion dur={g.isErr ? '1.3s' : '2.4s'} repeatCount="indefinite">
-                        <mpath href={`#ob-${g.key}`} />
-                      </animateMotion>
-                    </circle>
-                  )}
-                </g>
-              );
-            })}
-          </svg>
-
-          {/* Midpoint floating edge pills matching reference topology */}
-          <div className="pointer-events-none absolute inset-0 z-20 hidden md:block">
-            {edgeGeoms
-              .filter((g) => LABELED_EDGES.has(g.key) || g.isErr)
-              .map((g) => (
-                <span
-                  key={`lbl-${g.key}`}
-                  style={{ left: `${g.midX}px`, top: `${g.midY}px`, transform: 'translate(-50%, -50%)' }}
-                  className={`absolute whitespace-nowrap rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold shadow ${
-                    g.isErr
-                      ? 'border-rose-500/75 bg-[#2b0c10]/95 text-rose-200'
-                      : 'border-[#252830] bg-[#121318]/90 text-[#9aa1ad]'
-                  }`}
+        {notification(snap)}
+        {project && (
+          <details className="mt-3 text-xs text-zinc-400">
+            <summary className="cursor-pointer text-indigo-300">
+              GitHub coverage · {project.nodes.filter((n) => services.some((s) => s.name === n)).length}/
+              {project.nodes.length} matched to metrics · inspect declared dependencies
+            </summary>
+            <div className="my-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {project.nodes.map((id) => (
+                <button
+                  className="rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-left"
+                  key={id}
+                  onClick={() => onService(id)}
                 >
-                  {g.edge.rps >= 10 ? `${Math.round(g.edge.rps)}/s` : `${g.edge.rps.toFixed(1)}/s`}
-                  {g.edge.error_pct >= 5 ? ` · ${g.edge.error_pct.toFixed(0)}%` : ''}
-                </span>
+                  <strong className="text-zinc-100">{id}</strong> ·{' '}
+                  {services.find((s) => s.name === id)?.status ?? 'No telemetry'}
+                  <div className="mt-1">
+                    {project.edges
+                      .filter(([a]) => a === id)
+                      .map(([, b]) => '→ ' + b)
+                      .join(' ') || 'No declared dependencies'}
+                  </div>
+                </button>
               ))}
+            </div>
+          </details>
+        )}
+        <div className="atlas-workspace">
+          {/* 4-column Online Boutique topology with live DOM-measured curved Bezier SVG paths */}
+          <div className="atlas-scroll">
+            <div ref={canvasRef} className="atlas-canvas">
+              <svg width="100%" height="100%" className="pointer-events-none absolute inset-0 z-10">
+                <defs>
+                  <marker id="arrow-ok" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
+                    <path d="M0,0 L6,3 L0,6 Z" fill="#3b82f6" />
+                  </marker>
+                  <marker id="arrow-err" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
+                    <path d="M0,0 L6,3 L0,6 Z" fill="#ef4444" />
+                  </marker>
+                </defs>
+
+                {edgeGeoms.map((g) => {
+                  const highlighted = emphasis(g.edge);
+                  const strokeW = Math.min(4.2, Math.max(1.3, 1.1 + g.edge.rps / 5));
+                  return (
+                    <g key={g.key}>
+                      <path
+                        id={`ob-${g.key}`}
+                        d={g.d}
+                        fill="none"
+                        stroke={g.isErr ? '#ef4444' : highlighted ? '#a5b4fc' : '#475569'}
+                        strokeWidth={g.isErr ? Math.max(2.6, strokeW) : strokeW}
+                        opacity={highlighted ? 1 : active ? 0.19 : g.isErr ? 1 : 0.78}
+                        markerEnd={g.isErr ? 'url(#arrow-err)' : 'url(#arrow-ok)'}
+                      />
+                      {motion && visible && (!active || highlighted) && g.edge.rps > 0 && (
+                        <circle r={g.isErr ? 3.5 : 2.8} fill={g.isErr ? '#f87171' : '#60a5fa'}>
+                          <animateMotion dur={g.isErr ? '1.3s' : '2.4s'} repeatCount="indefinite">
+                            <mpath href={`#ob-${g.key}`} />
+                          </animateMotion>
+                        </circle>
+                      )}
+                    </g>
+                  );
+                })}
+              </svg>
+
+              {/* Midpoint floating edge pills matching reference topology */}
+              <div className="pointer-events-none absolute inset-0 z-20">
+                {edgeGeoms
+                  .filter((g) => (active ? emphasis(g.edge) : LABELED_EDGES.has(g.key) || g.isErr))
+                  .map((g) => (
+                    <span
+                      key={`lbl-${g.key}`}
+                      style={{ left: `${g.midX}px`, top: `${g.midY}px`, transform: 'translate(-50%, -50%)' }}
+                      className={`absolute whitespace-nowrap rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold shadow ${
+                        g.isErr
+                          ? 'border-rose-500/75 bg-[#2b0c10]/95 text-rose-200'
+                          : 'border-[#252830] bg-[#121318]/90 text-[#9aa1ad]'
+                      }`}
+                    >
+                      {g.edge.error_pct >= 5
+                        ? Math.round(g.edge.error_pct) + '%'
+                        : Number(g.edge.rps.toFixed(1)) + '/s'}
+                    </span>
+                  ))}
+              </div>
+
+              <div className="atlas-lanes">
+                {/* ENTRY */}
+                <div className="flex flex-col justify-between rounded-[10px] border border-[#1a1b20] bg-[#0c0d10]/85 p-2">
+                  <div className="mb-3 text-center text-[10px] font-semibold uppercase tracking-[0.12em] text-[#62666d]">
+                    ENTRY
+                  </div>
+                  <div className="my-auto space-y-3">{entryNodes.map(renderNodeCard)}</div>
+                  <div />
+                </div>
+
+                {/* SERVICES L1 */}
+                <div className="flex flex-col justify-between rounded-[10px] border border-[#1a1b20] bg-[#0c0d10]/85 p-2">
+                  <div className="mb-3 text-center text-[10px] font-semibold uppercase tracking-[0.12em] text-[#62666d]">
+                    SERVICES · L1
+                  </div>
+                  <div className="my-auto space-y-5">{l1Nodes.map(renderNodeCard)}</div>
+                  <div />
+                </div>
+
+                {/* SERVICES L2 */}
+                <div className="rounded-[10px] border border-[#1a1b20] bg-[#0c0d10]/85 p-2">
+                  <div className="mb-3 text-center text-[10px] font-semibold uppercase tracking-[0.12em] text-[#62666d]">
+                    SERVICES · L2
+                  </div>
+                  <div className="space-y-3">{l2Nodes.map(renderNodeCard)}</div>
+                </div>
+
+                {/* DOWNSTREAM */}
+                <div className="flex flex-col justify-between rounded-[10px] border border-[#1a1b20] bg-[#0c0d10]/85 p-2">
+                  <div className="mb-3 text-center text-[10px] font-semibold uppercase tracking-[0.12em] text-[#62666d]">
+                    DOWNSTREAM
+                  </div>
+                  <div className="my-auto space-y-5">{downNodes.map(renderNodeCard)}</div>
+                  <div />
+                </div>
+              </div>
+            </div>
           </div>
 
-          <div className="relative z-10 grid gap-6 md:grid-cols-4 md:gap-9">
-            {/* ENTRY */}
-            <div className="flex flex-col justify-between rounded-[10px] border border-[#1a1b20] bg-[#0c0d10]/85 p-3.5">
-              <div className="mb-3 text-center text-[10px] font-semibold uppercase tracking-[0.12em] text-[#62666d]">
-                ENTRY
+          {selectedService && (
+            <aside className="atlas-detail" aria-label="Service details">
+              <header>
+                <strong>{selectedService}</strong>
+                <button aria-label="Close service details" onClick={() => onService('')}>
+                  <X size={16} />
+                </button>
+              </header>
+              <button className="atlas-toggle" aria-pressed={impact} onClick={() => showImpact(!impact)}>
+                {impact ? 'Show direct links' : 'Trace impact'} · {focus.callers.size} monitored callers
+              </button>
+              <div className="atlas-deps">
+                <p>{impact ? 'Potentially affected callers' : 'Calls directly'}</p>
+                {(impact ? [...focus.callers] : focus.dependencies).map((n) => (
+                  <button key={n} onClick={() => onService(n)}>
+                    {n} ↗
+                  </button>
+                ))}
+                {!(impact ? focus.callers.size : focus.dependencies.length) && (
+                  <small>No matching traffic links</small>
+                )}
               </div>
-              <div className="my-auto space-y-3">{entryNodes.map(renderNodeCard)}</div>
-              <div />
-            </div>
-
-            {/* SERVICES L1 */}
-            <div className="flex flex-col justify-between rounded-[10px] border border-[#1a1b20] bg-[#0c0d10]/85 p-3.5">
-              <div className="mb-3 text-center text-[10px] font-semibold uppercase tracking-[0.12em] text-[#62666d]">
-                SERVICES · L1
-              </div>
-              <div className="my-auto space-y-5">{l1Nodes.map(renderNodeCard)}</div>
-              <div />
-            </div>
-
-            {/* SERVICES L2 */}
-            <div className="rounded-[10px] border border-[#1a1b20] bg-[#0c0d10]/85 p-3.5">
-              <div className="mb-3 text-center text-[10px] font-semibold uppercase tracking-[0.12em] text-[#62666d]">
-                SERVICES · L2
-              </div>
-              <div className="space-y-3">{l2Nodes.map(renderNodeCard)}</div>
-            </div>
-
-            {/* DOWNSTREAM */}
-            <div className="flex flex-col justify-between rounded-[10px] border border-[#1a1b20] bg-[#0c0d10]/85 p-3.5">
-              <div className="mb-3 text-center text-[10px] font-semibold uppercase tracking-[0.12em] text-[#62666d]">
-                DOWNSTREAM
-              </div>
-              <div className="my-auto space-y-5">{downNodes.map(renderNodeCard)}</div>
-              <div />
-            </div>
-          </div>
-          </div>
+              {inspector(snap, selectedService) ?? (
+                <p className="text-xs text-amber-300">
+                  No matching service for {service} in Online Boutique.
+                </p>
+              )}
+              {snap.events
+                ?.filter((e) => serviceId(e.service) === selectedService)
+                .slice(-3)
+                .map((e) => (
+                  <div key={e.id} className="atlas-log">
+                    {sandbox() ? 'Sample · ' : ''}
+                    {e.source} · {e.level} · {e.message}
+                  </div>
+                ))}
+            </aside>
+          )}
         </div>
-
-        {/* Service Map Legend */}
-        <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-[#1d1f24] pt-3 text-[11px] text-[#8a8f98]">
-          <span className="flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full bg-[#27a644]" /> Healthy
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full bg-amber-400" /> Slow
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full bg-rose-500" /> Errors / down
-          </span>
-          <span className="flex items-center gap-1.5 text-rose-300">→ Failing call path</span>
-          <span className="flex items-center gap-1.5">
-            <span className="inline-block h-1 w-4 rounded bg-[#4b5563]" /> line width = traffic
-          </span>
-          <span className="ml-auto text-[#62666d]">
-            edge labels: requests/s · error % of called service · click a service to highlight charts
-          </span>
-        </div>
+        <footer className="atlas-key">
+          <span>Healthy</span>
+          <span>Degraded</span>
+          <span>Down / errors</span>
+          <small>Arrows show call direction · Labels show req/s or error %</small>
+        </footer>
       </section>
 
       {/* 2. ERROR RATIO HEATMAP — 9 Online Boutique Services */}
@@ -879,10 +1333,12 @@ export function LiveTelemetryAtlas({ onInvestigate }: Props) {
             <Activity className="h-4 w-4 text-[#828fff]" />
             ERROR RATIO HEATMAP
           </div>
-          <span className="text-xs text-[#62666d]">every service · last 10×10s rolling window · Prometheus + Chaos Mesh</span>
+          <span className="text-xs text-[#62666d]">
+            Latest 10 intervals · {sandbox() ? 'Sample telemetry' : 'Workbench telemetry'}
+          </span>
         </div>
 
-        <div className="relative mt-4 space-y-2">
+        <div className="relative mt-4 space-y-2 overflow-x-auto">
           <div className="flex items-center gap-3 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#62666d]">
             <div className="w-28 shrink-0" />
             <div className="flex-1" />
@@ -900,7 +1356,11 @@ export function LiveTelemetryAtlas({ onInvestigate }: Props) {
                   requests: 0,
                   errors: 0,
                 }));
-            const peakPct = Math.max(svc.peak_error_pct || 0, svc.error_pct, ...cells.map((c) => c.error_pct));
+            const peakPct = Math.max(
+              svc.peak_error_pct || 0,
+              svc.error_pct,
+              ...cells.map((c) => c.error_pct),
+            );
 
             return (
               <div key={svc.name} className="flex items-center gap-3">
@@ -913,7 +1373,9 @@ export function LiveTelemetryAtlas({ onInvestigate }: Props) {
                 <div className="grid flex-1 grid-cols-10 gap-1.5">
                   {cells.map((cell, idx) => {
                     const failingThen = heatmapServices
-                      .filter((other) => other.name !== svc.name && (other.buckets?.[idx]?.error_pct ?? 0) >= 5)
+                      .filter(
+                        (other) => other.name !== svc.name && (other.buckets?.[idx]?.error_pct ?? 0) >= 5,
+                      )
                       .map((other) => `${other.name} ${(other.buckets?.[idx]?.error_pct ?? 0).toFixed(0)}%`);
 
                     return (
@@ -939,7 +1401,10 @@ export function LiveTelemetryAtlas({ onInvestigate }: Props) {
                 </div>
                 <div className="flex w-28 shrink-0 items-center gap-2">
                   <div className="h-3 flex-1 overflow-hidden rounded-[3px] bg-[#18191d]">
-                    <div className="h-full rounded-[3px] bg-[#dc382c] transition-all" style={{ width: `${Math.min(100, peakPct)}%` }} />
+                    <div
+                      className="h-full rounded-[3px] bg-[#dc382c] transition-all"
+                      style={{ width: `${Math.min(100, peakPct)}%` }}
+                    />
                   </div>
                   <span className="w-9 text-right font-mono text-xs font-semibold text-[#f7f8f8]">
                     {peakPct >= 1 ? `${Math.round(peakPct)}%` : '0'}
@@ -1004,7 +1469,7 @@ export function LiveTelemetryAtlas({ onInvestigate }: Props) {
               svc={svc}
               highlighted={selectedService === svc.name}
               onSelect={() => setSelectedService(selectedService === svc.name ? null : svc.name)}
-              onInvestigate={onInvestigate}
+              onInvestigate={onInvestigate ? (prompt) => research(prompt, svc.name) : undefined}
             />
           ))}
         </div>

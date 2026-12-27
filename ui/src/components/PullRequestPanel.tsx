@@ -1,5 +1,180 @@
-import { Check, ExternalLink, GitMerge, GitPullRequest, ShieldAlert, ShieldCheck, X } from 'lucide-react';
+import { Check, Circle, ExternalLink, GitMerge, GitPullRequest, LineChart, ShieldAlert, ShieldCheck, X } from 'lucide-react';
 import type { IncidentRecord } from '../types';
+import { parseMetricSnapshot } from './MetricSnapshotCard';
+
+interface GrafanaEvidenceLink {
+  url: string;
+  title: string;
+  evidenceId?: string;
+}
+
+function extractGrafanaEvidenceLinks(steps: IncidentRecord['steps']): GrafanaEvidenceLink[] {
+  const seen = new Set<string>();
+  const links: GrafanaEvidenceLink[] = [];
+  for (const st of steps) {
+    const snap = parseMetricSnapshot(st.output);
+    if (!snap?.grafana_url || seen.has(snap.grafana_url)) continue;
+    seen.add(snap.grafana_url);
+    links.push({
+      url: snap.grafana_url,
+      title: snap.title || 'Grafana snapshot',
+      evidenceId: st.evidence_id,
+    });
+  }
+  return links;
+}
+
+type LoopStepState = 'done' | 'active' | 'blocked' | 'pending';
+
+interface LoopStep {
+  label: string;
+  detail: string;
+  state: LoopStepState;
+}
+
+function buildLearningLoopSteps(incident: IncidentRecord): LoopStep[] {
+  const pr = incident.pull_request;
+  const reviewStatus = incident.diagnosis_review.status;
+
+  let rootCauseStep: LoopStep;
+  if (reviewStatus === 'rejected') {
+    rootCauseStep = { label: 'Verified Root Cause', detail: 'Rejected in review', state: 'blocked' };
+  } else if (reviewStatus === 'confirmed' || reviewStatus === 'corrected') {
+    const verb = reviewStatus === 'confirmed' ? 'Confirmed' : 'Corrected';
+    rootCauseStep = {
+      label: 'Verified Root Cause',
+      detail: incident.verified ? `${verb} · verified` : verb,
+      state: 'done',
+    };
+  } else if (incident.recalled) {
+    rootCauseStep = { label: 'Verified Root Cause', detail: 'Recalled from KB', state: 'done' };
+  } else if (incident.verified) {
+    rootCauseStep = { label: 'Verified Root Cause', detail: 'Verified · pending review', state: 'active' };
+  } else {
+    rootCauseStep = { label: 'Verified Root Cause', detail: 'Pending review', state: 'pending' };
+  }
+
+  let prGateStep: LoopStep;
+  if (pr) {
+    if (!pr.threatcheck_passed) {
+      prGateStep = { label: 'OKF PR Gate', detail: 'Blocked by threatcheck', state: 'blocked' };
+    } else if (pr.state === 'closed') {
+      prGateStep = { label: 'OKF PR Gate', detail: `PR #${pr.number} closed`, state: 'blocked' };
+    } else if (pr.state === 'merged') {
+      prGateStep = { label: 'OKF PR Gate', detail: `Passed · PR #${pr.number} merged`, state: 'done' };
+    } else {
+      prGateStep = { label: 'OKF PR Gate', detail: `Passed · PR #${pr.number} open`, state: 'active' };
+    }
+  } else if (incident.recalled) {
+    prGateStep = { label: 'OKF PR Gate', detail: 'Skipped (already in KB)', state: 'done' };
+  } else {
+    prGateStep = { label: 'OKF PR Gate', detail: 'No PR drafted', state: 'pending' };
+  }
+
+  let recallStep: LoopStep;
+  if (incident.recalled) {
+    recallStep = { label: 'Instant Recall Ready', detail: 'Served from KB', state: 'done' };
+  } else if (pr?.state === 'merged') {
+    recallStep = { label: 'Instant Recall Ready', detail: 'Indexed in KB', state: 'done' };
+  } else if (pr?.state === 'open') {
+    recallStep = { label: 'Instant Recall Ready', detail: 'Merge PR to index', state: 'pending' };
+  } else if (pr?.state === 'closed') {
+    recallStep = { label: 'Instant Recall Ready', detail: 'Not indexed (closed)', state: 'pending' };
+  } else {
+    recallStep = { label: 'Instant Recall Ready', detail: 'Awaiting PR merge', state: 'pending' };
+  }
+
+  return [rootCauseStep, prGateStep, recallStep];
+}
+
+function LearningLoopStrip({ incident }: { incident: IncidentRecord }) {
+  const steps = buildLearningLoopSteps(incident);
+
+  return (
+    <div className="rounded-[8px] border border-[#23252a] bg-[#0e0f11] p-3">
+      <div className="mb-2 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#8a8f98]">
+        Learning Loop Status
+      </div>
+      <div className="grid gap-2 sm:grid-cols-3">
+        {steps.map((step, idx) => {
+          const styles =
+            step.state === 'done'
+              ? {
+                  box: 'border-[#27a644]/30 bg-[#27a644]/10',
+                  iconWrap: 'bg-[#27a644]/20 text-[#7ce39c]',
+                  label: 'text-[#f7f8f8]',
+                  detail: 'text-[#9fdab1]',
+                }
+              : step.state === 'active'
+                ? {
+                    box: 'border-[#5e6ad2]/40 bg-[#5e6ad2]/10',
+                    iconWrap: 'bg-[#5e6ad2]/20 text-[#9cb0ff]',
+                    label: 'text-[#f7f8f8]',
+                    detail: 'text-[#b5c2ff]',
+                  }
+                : step.state === 'blocked'
+                  ? {
+                      box: 'border-rose-500/35 bg-rose-500/10',
+                      iconWrap: 'bg-rose-500/20 text-rose-300',
+                      label: 'text-rose-100',
+                      detail: 'text-rose-300',
+                    }
+                  : {
+                      box: 'border-[#23252a] bg-[#141516]',
+                      iconWrap: 'bg-[#1d1f23] text-[#62666d]',
+                      label: 'text-[#d0d6e0]',
+                      detail: 'text-[#8a8f98]',
+                    };
+
+          return (
+            <div key={step.label} className={`flex items-start gap-2 rounded-[6px] border px-2.5 py-2 ${styles.box}`}>
+              <span className={`mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full ${styles.iconWrap}`}>
+                {step.state === 'done' ? (
+                  <Check className="h-2.5 w-2.5" />
+                ) : step.state === 'blocked' ? (
+                  <X className="h-2.5 w-2.5" />
+                ) : (
+                  <Circle className="h-2 w-2" />
+                )}
+              </span>
+              <div className="min-w-0">
+                <div className={`text-[11px] font-medium leading-tight ${styles.label}`}>
+                  {idx + 1}. {step.label}
+                </div>
+                <div className={`mt-0.5 text-[10px] leading-tight ${styles.detail}`}>{step.detail}</div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function GrafanaEvidenceLinks({ links }: { links: GrafanaEvidenceLink[] }) {
+  if (links.length === 0) return null;
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+      <span className="inline-flex items-center gap-1 text-[10px] font-medium uppercase tracking-[0.06em] text-[#8a8f98]">
+        <LineChart className="h-3 w-3" />
+        Grafana evidence
+      </span>
+      {links.map((link) => (
+        <a
+          key={link.url}
+          href={link.url}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-1 rounded-[6px] border border-[#2a2d35] bg-[#141516] px-2 py-0.5 font-mono text-[10px] text-[#d0d6e0] transition hover:border-[#f5a623]/50 hover:text-[#ffd27d]"
+        >
+          {link.evidenceId && <span className="text-[#9cb0ff]">{link.evidenceId}</span>}
+          <span className="max-w-[200px] truncate">{link.title}</span>
+          <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+        </a>
+      ))}
+    </div>
+  );
+}
 
 interface Props {
   incident: IncidentRecord;
@@ -10,35 +185,38 @@ interface Props {
   busy: boolean;
 }
 
-export function PullRequestPanel({ incident, onMergePR, onClosePR, onSendGitHubPR, githubRepo, busy }: Props) {
+export function PullRequestPanel({ incident, onMergePR, onClosePR, githubRepo, busy }: Props) {
   const pr = incident.pull_request;
+  const grafanaLinks = extractGrafanaEvidenceLinks(incident.steps);
 
   if (!pr) {
     return (
-      <div className="linear-panel flex flex-wrap items-center justify-between gap-4 p-6 text-sm text-[#8a8f98]">
-        <div>
-          {incident.recalled ? (
-            <>
-              <p className="font-medium text-[#d0d6e0]">No new KB PR opened — answered via Instant Recall.</p>
-              <p className="mt-1 text-xs text-[#8a8f98]">
-                Fulcrum avoids PR fatigue by never re-curating known incidents served from the catalog (
-                <code className="text-[#828fff]">{incident.recalled_entry}</code>).
-              </p>
-            </>
-          ) : (
-            <p>No Knowledge Base PR drafted for this incident yet. Click Send Live PR to open one on GitHub now.</p>
-          )}
+      <div className="linear-panel space-y-4 p-5 text-sm text-[#8a8f98]">
+        <LearningLoopStrip incident={incident} />
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="min-w-0 flex-1">
+            {incident.recalled ? (
+              <>
+                <p className="font-medium text-[#d0d6e0]">No new KB PR opened — answered via Instant Recall.</p>
+                <p className="mt-1 text-xs text-[#8a8f98]">
+                  Fulcrum avoids PR fatigue by never re-curating known incidents served from the catalog (
+                  <code className="text-[#828fff]">{incident.recalled_entry}</code>).
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="font-medium text-[#d0d6e0]">No Knowledge Base PR drafted for this incident yet.</p>
+                <p className="mt-1 text-xs text-[#8a8f98]">
+                  Confirming the root cause and opening/merging a PR turns this incident into a future Instant Recall entry.
+                </p>
+              </>
+            )}
+            <GrafanaEvidenceLinks links={grafanaLinks} />
+          </div>
+          <p className="text-[11px] text-[#8a8f98]">
+            Ask Lory in chat to open a GitHub PR{githubRepo ? ` on ${githubRepo}` : ''} with your requested changes.
+          </p>
         </div>
-        {onSendGitHubPR && (
-          <button
-            disabled={busy}
-            onClick={() => onSendGitHubPR()}
-            className="inline-flex items-center gap-1.5 rounded-[8px] bg-[#27a644] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#2ebf4f] disabled:opacity-50"
-          >
-            <GitPullRequest className="h-4 w-4" />
-            Send Live PR{githubRepo ? ` (${githubRepo})` : ' to GitHub'}
-          </button>
-        )}
       </div>
     );
   }
@@ -46,6 +224,9 @@ export function PullRequestPanel({ incident, onMergePR, onClosePR, onSendGitHubP
   return (
     <div className="space-y-4">
       <div className="linear-panel p-5">
+        <div className="mb-4">
+          <LearningLoopStrip incident={incident} />
+        </div>
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex flex-wrap items-center gap-2">
@@ -87,20 +268,11 @@ export function PullRequestPanel({ incident, onMergePR, onClosePR, onSendGitHubP
                 </a>
               )}
             </p>
+            <GrafanaEvidenceLinks links={grafanaLinks} />
           </div>
 
           {pr.state === 'open' && (
             <div className="flex flex-wrap items-center gap-2">
-              {!pr.live_forge && onSendGitHubPR && (
-                <button
-                  disabled={busy || !pr.threatcheck_passed}
-                  onClick={() => onSendGitHubPR()}
-                  className="inline-flex items-center gap-1.5 rounded-[8px] bg-[#27a644] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#2ebf4f] disabled:opacity-50"
-                >
-                  <GitPullRequest className="h-4 w-4" />
-                  Send Live PR{githubRepo ? ` (${githubRepo})` : ' to GitHub'}
-                </button>
-              )}
               <button
                 disabled={busy || !pr.threatcheck_passed}
                 onClick={() => onMergePR(pr.number)}

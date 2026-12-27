@@ -239,6 +239,24 @@ func (s *Service) ListConnectors() ([]ConnectorView, []MCPServerView) {
 		compDetail = "Live Composio v3.1 API connected for 1-click OAuth & MCP toolkits"
 	}
 
+	obsCfg := s.observabilityConfig()
+	grafStatus := "ready"
+	grafDetail := "Connect Prometheus (PromQL snapshots + alert rules) and Grafana (dashboards + Explore links)"
+	if obsCfg.promURL != "" && obsCfg.grafanaURL != "" {
+		grafStatus = "connected"
+		grafDetail = fmt.Sprintf("Prometheus (%s) + Grafana (%s) wired for Lory metric snapshots & Explore links", obsCfg.promURL, obsCfg.grafanaURL)
+	} else if obsCfg.promURL != "" {
+		grafStatus = "connected"
+		grafDetail = fmt.Sprintf("Prometheus (%s) wired for PromQL snapshots & alerts (add GRAFANA_URL for Explore links)", obsCfg.promURL)
+	} else if obsCfg.grafanaURL != "" {
+		grafStatus = "connected"
+		grafDetail = fmt.Sprintf("Grafana (%s) configured (add PROMETHEUS_URL for PromQL metric snapshots)", obsCfg.grafanaURL)
+	}
+	grafEndpoint := obsCfg.promURL
+	if grafEndpoint == "" {
+		grafEndpoint = obsCfg.grafanaURL
+	}
+
 	connectors := []ConnectorView{
 		{
 			ID:         "composio",
@@ -325,9 +343,10 @@ func (s *Service) ListConnectors() ([]ConnectorView, []MCPServerView) {
 			ID:         "grafana",
 			Name:       "Grafana & Prometheus",
 			Category:   "Monitoring",
-			Status:     "connected",
-			Detail:     "PromQL time-series anomaly queries, Tempo traces, and alert rule evaluation",
-			ConfigHint: "metrics.url / GRAFANA_URL + read token",
+			Status:     grafStatus,
+			Detail:     grafDetail,
+			ConfigHint: "PROMETHEUS_URL / FULCRUM_GRAPH_PROMETHEUS_URL + GRAFANA_URL",
+			Endpoint:   grafEndpoint,
 			IconPath:   "/logos/grafana.svg",
 		},
 		{

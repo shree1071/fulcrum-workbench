@@ -214,15 +214,29 @@ var (
 // implying the alert went undelivered. Nothing is threaded when the summary post
 // yields no ts (empty-body path) or the investigation has no detail beyond it.
 func (s *SlackBot) Deliver(ctx context.Context, inv providers.Investigation) error {
+	return s.deliver(ctx, inv, "")
+}
+
+func (s *SlackBot) deliver(ctx context.Context, inv providers.Investigation, root string) error {
 	summary := summaryBlocks(inv)
 	summary = append(summary, feedbackBlocks(inv, s.FeedbackButtons, s.SilenceWindows)...)
-	ts, err := s.post(ctx, map[string]any{"text": fallbackText(inv), "blocks": summary})
+	post := map[string]any{"text": fallbackText(inv), "blocks": summary}
+	if root != "" {
+		post["thread_ts"] = root
+	}
+	ts, err := s.post(ctx, post)
 	if err != nil {
 		return err
 	}
+	if root != "" {
+		if ts == "" {
+			return fmt.Errorf("missing Slack result receipt")
+		}
+		ts = root
+	}
 	// Record the thread root so a reply here can be attributed. Best-effort and
 	// nil-safe: capture is an opt-in extra, delivery is the contract.
-	if s.Threads != nil && ts != "" {
+	if root == "" && s.Threads != nil && ts != "" {
 		s.Threads.Register(s.Transport(), ts, s.channel, inv)
 	}
 	detail := detailBlocks(inv)

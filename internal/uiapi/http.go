@@ -45,7 +45,12 @@ func NewHandler(svc *Service) *Handler {
 	h.mux.HandleFunc("POST /api/mcp/disconnect", h.handleMCPDisconnect)
 	h.mux.HandleFunc("POST /api/mcp/toggle", h.handleMCPToggle)
 	h.mux.HandleFunc("POST /api/mcp/call", h.handleMCPCall)
-		h.mux.HandleFunc("POST /api/chat", h.handleChatAgent)
+	h.mux.HandleFunc("GET /api/graph/cluster", handleCluster)
+	h.mux.HandleFunc("POST /api/graph", h.handleGraph)
+	h.mux.HandleFunc("GET /api/observability/status", h.handleObservabilityStatus)
+	h.mux.HandleFunc("POST /api/observability/configure", h.handleObservabilityConfigure)
+	h.mux.HandleFunc("POST /api/observability/snapshot", h.handleObservabilitySnapshot)
+	h.mux.HandleFunc("POST /api/chat", h.handleChatAgent)
 	h.mux.HandleFunc("POST /api/eval/compare", h.handleRunEval)
 	h.mux.HandleFunc("GET /api/eval/report", h.handleGetEval)
 	h.mux.HandleFunc("GET /api/docker/status", h.handleDockerStatus)
@@ -55,8 +60,17 @@ func NewHandler(svc *Service) *Handler {
 	h.mux.HandleFunc("GET /api/runbooks", h.handleListRunbooks)
 	h.mux.HandleFunc("POST /api/runbooks", h.handleAddRunbook)
 	h.mux.HandleFunc("DELETE /api/runbooks/{id}", h.handleDeleteRunbook)
+	h.mux.HandleFunc("GET /api/checks", h.handleListChecks)
+	h.mux.HandleFunc("POST /api/checks", h.handleAddCheck)
+	h.mux.HandleFunc("POST /api/checks/run-all", h.handleRunAllChecks)
+	h.mux.HandleFunc("POST /api/checks/{id}/run", h.handleRunCheck)
+	h.mux.HandleFunc("POST /api/checks/{id}/toggle", h.handleToggleCheck)
+	h.mux.HandleFunc("DELETE /api/checks/{id}", h.handleDeleteCheck)
 	h.mux.HandleFunc("GET /api/telemetry", h.handleTelemetry)
 	h.mux.HandleFunc("GET /api/telemetry/stream", h.handleTelemetryStream)
+	h.mux.HandleFunc("POST /api/webhooks/grafana", h.handleGrafanaWebhook)
+	h.mux.HandleFunc("GET /api/webhooks/grafana/status", h.handleGrafanaWebhookStatus)
+	h.mux.HandleFunc("POST /api/learning/sync", h.handleSyncLearningLoop)
 	return h
 }
 
@@ -235,6 +249,12 @@ func (h *Handler) handleSlackInteract(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
+	}
+	if req.Action == "send_thread_reply" {
+		if err := http.NewCrossOriginProtection().Check(r); err != nil {
+			writeError(w, http.StatusForbidden, err)
+			return
+		}
 	}
 	rec, err := h.svc.HandleSlackSimulate(r.Context(), req)
 	if err != nil {
@@ -524,4 +544,36 @@ func (h *Handler) handleChaosInject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) handleObservabilityStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, h.svc.GetObservabilityStatus(r.Context()))
+}
+
+func (h *Handler) handleObservabilityConfigure(w http.ResponseWriter, r *http.Request) {
+	var req ObservabilityConfigureRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	st, err := h.svc.ConfigureObservability(r.Context(), req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (h *Handler) handleObservabilitySnapshot(w http.ResponseWriter, r *http.Request) {
+	var req SnapshotRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	snap, err := h.svc.CaptureMetricSnapshot(r.Context(), req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
 }

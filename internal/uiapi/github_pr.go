@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -109,22 +110,55 @@ func (s *Service) liveGitHubWhatChanged(ctx context.Context) string {
 func (s *Service) SendIncidentPRToGitHub(ctx context.Context, incID, actor string) (*IncidentRecord, error) {
 	actor = nonEmpty(strings.TrimSpace(actor), "oncall-sre")
 
-	s.mu.RLock()
+	s.mu.Lock()
 	forge := s.githubForge
 	repo := s.githubRepo
-	if incID == "" && len(s.order) > 0 {
-		incID = s.order[0]
+	var promoted *IncidentRecord
+	if incID == "" {
+		preferredNS := strings.TrimSpace(os.Getenv("FULCRUM_GRAPH_NAMESPACE"))
+		if preferredNS != "" {
+			for _, id := range s.order {
+				r := s.incidents[id]
+				if r != nil && strings.EqualFold(r.Namespace, preferredNS) && (r.PullRequest == nil || r.PullRequest.State != "merged") {
+					incID = id
+					if r.Confidence >= 0.5 {
+						break
+					}
+				}
+			}
+		}
+		if incID == "" && len(s.order) > 0 {
+			for _, id := range s.order {
+				r := s.incidents[id]
+				if r != nil && !strings.EqualFold(r.Namespace, dockerNamespace) {
+					incID = id
+					break
+				}
+			}
+			if incID == "" {
+				incID = s.order[0]
+			}
+		}
+		if incID == "" && s.lastChatInc != nil {
+			promoted = cloneIncident(s.lastChatInc)
+			s.incidents[promoted.ID] = promoted
+			s.order = append([]string{promoted.ID}, s.order...)
+			incID = promoted.ID
+		}
 	}
 	rec, ok := s.incidents[incID]
 	if !ok {
-		s.mu.RUnlock()
+		s.mu.Unlock()
 		if incID == "" {
-			return nil, fmt.Errorf("no investigation found yet — trigger or run an investigation first")
+			return nil, fmt.Errorf("no investigation found yet — run an investigation in Lory or trigger a fault first")
 		}
 		return nil, fmt.Errorf("incident %q not found", incID)
 	}
 	snap := cloneIncident(rec)
-	s.mu.RUnlock()
+	s.mu.Unlock()
+	if promoted != nil {
+		s.emit("incident_completed", promoted.ID, cloneIncident(promoted))
+	}
 
 	if forge == nil {
 		return nil, fmt.Errorf("live GitHub forge is not configured (set GITHUB_APP_ID + .pem or GITHUB_TOKEN, and GITHUB_REPO)")
@@ -157,7 +191,7 @@ func (s *Service) SendIncidentPRToGitHub(ctx context.Context, incID, actor strin
 			Summary:         nonEmpty(snap.Title, snap.AlertName),
 			Confidence:      max(snap.Confidence, 0.75),
 			Evidence:        ev,
-			SuggestedAction: "Revert broken config commit and harden payment gateway config loader",
+			SuggestedAction: fmt.Sprintf("Inspect %s/%s and apply a reversible fix after human approval", snap.Namespace, snap.Workload),
 			Reversible:      true,
 		})
 	}
@@ -226,7 +260,7 @@ func (s *Service) SendIncidentPRToGitHub(ctx context.Context, incID, actor strin
 			baseBranch = "main"
 		}
 		commits, _ := fx.ListRecentCommitsWithDiff(ctx, repo, 5)
-		fixFiles, fileSummaries, culprit := s.buildCodeFixesFromRepo(ctx, fx, repo, baseBranch, commits)
+		fixFiles, fileSummaries, culprit := s.buildCodeFixesFromRepo(ctx, fx, repo, baseBranch, commits, snap)
 
 		// Include the OKF incident record alongside code fixes.
 		fixFiles = append(fixFiles, ghforge.FixFileChange{
@@ -250,9 +284,13 @@ func (s *Service) SendIncidentPRToGitHub(ctx context.Context, incID, actor strin
 		if culprit != nil && len(culprit.SHA) >= 7 {
 			shortSHA = culprit.SHA[:7]
 		}
-		prTitle = fmt.Sprintf("fix(%s): revert %s config regression & add circuit-breaker guard", nonEmpty(snap.Workload, "checkout-api"), shortSHA)
-		commitMsg := fmt.Sprintf("fix(%s): resolve outage caused by %s + record OKF KB entry\n\nIncident: %s", nonEmpty(snap.Workload, "checkout-api"), shortSHA, snap.ID)
-		headBranch := fmt.Sprintf("fulcrum/fix-%s-%d", slugify(nonEmpty(snap.Workload, "checkout-api")), now.Unix())
+		targetSvc := nonEmpty(snap.Workload, "currencyservice")
+		prTitle = fmt.Sprintf("fix(%s): harden readiness/liveness probes & add HA replicas", targetSvc)
+		commitMsg := fmt.Sprintf("fix(%s): harden K8s probes, add HA replicas, restore healthy configs\n\nIncident: %s", targetSvc, snap.ID)
+		if culprit != nil && strings.Contains(strings.ToLower(culprit.Message), "v9-missing") {
+			prTitle = fmt.Sprintf("fix(%s): revert %s config regression & harden probes", targetSvc, shortSHA)
+		}
+		headBranch := fmt.Sprintf("fulcrum/fix-%s-%d", slugify(targetSvc), now.Unix())
 		labels = append(labels, "bug", "automated-fix")
 
 		prMarkdown = buildCodeRabbitPRBody(*snap, repo, baseBranch, culprit, fileSummaries, renderedKB)
@@ -350,23 +388,100 @@ type prFileSummary struct {
 	Summary string
 }
 
-// buildCodeFixesFromRepo inspects the culprit commit's changed files, restores
-// clean parent configuration where regressed, and hardens checkout-api/server.js.
+func isRegressiveConfig(body string) bool {
+	return strings.Contains(body, `"v9-missing"`) ||
+		strings.Contains(body, `"circuitBreakerEnabled": false`) ||
+		strings.Contains(body, `"fail-fast"`)
+}
+
+// buildK8sManifestFix patches kubernetes-manifests/<workload>.yaml to eliminate
+// single-replica outage risk and harden readiness/liveness probe timeouts.
+func buildK8sManifestFix(ctx context.Context, fx codeFixForge, repo, baseBranch, workload string) (*ghforge.FixFileChange, *prFileSummary) {
+	wl := strings.TrimSpace(workload)
+	if wl == "" || wl == "checkout-api" {
+		wl = "currencyservice"
+	}
+	manifestPath := "kubernetes-manifests/" + wl + ".yaml"
+	raw, ok, err := fx.FileBlob(ctx, repo, baseBranch, manifestPath)
+	if err != nil || !ok {
+		return nil, nil
+	}
+	src := string(raw)
+	patched := src
+	changes := []string{}
+
+	// 1. Add replicas: 2 under Deployment spec to eliminate single-pod outage risk.
+	if !strings.Contains(patched, "\n  replicas:") && strings.Contains(patched, "kind: Deployment") && strings.Contains(patched, "spec:\n  selector:") {
+		patched = strings.Replace(patched, "spec:\n  selector:", "spec:\n  replicas: 2\n  selector:", 1)
+		changes = append(changes, "replicas: 2 (HA)")
+	}
+
+	// 2. Harden readinessProbe timeout/threshold budgets so transient load doesn't drop endpoints.
+	if strings.Contains(patched, "readinessProbe:\n          grpc:\n            port: 7000") && !strings.Contains(patched, "timeoutSeconds:") {
+		patched = strings.Replace(
+			patched,
+			"readinessProbe:\n          grpc:\n            port: 7000",
+			"readinessProbe:\n          initialDelaySeconds: 5\n          periodSeconds: 10\n          timeoutSeconds: 5\n          failureThreshold: 5\n          grpc:\n            port: 7000",
+			1,
+		)
+		changes = append(changes, "readinessProbe timeout 5s / threshold 5")
+	}
+
+	// 3. Harden livenessProbe to prevent aggressive crash-restart loops during GC/network jitter.
+	if strings.Contains(patched, "livenessProbe:\n          grpc:\n            port: 7000") && !strings.Contains(patched, "livenessProbe:\n          initialDelaySeconds:") {
+		patched = strings.Replace(
+			patched,
+			"livenessProbe:\n          grpc:\n            port: 7000",
+			"livenessProbe:\n          initialDelaySeconds: 15\n          periodSeconds: 15\n          timeoutSeconds: 5\n          failureThreshold: 5\n          grpc:\n            port: 7000",
+			1,
+		)
+		changes = append(changes, "livenessProbe timeout 5s / period 15s")
+	}
+
+	if patched == src {
+		return nil, nil
+	}
+	return &ghforge.FixFileChange{
+		Path:    manifestPath,
+		Content: []byte(patched),
+	}, &prFileSummary{
+		Path:    manifestPath,
+		Kind:    "Kubernetes Fix",
+		Summary: "Hardened deployment resilience: " + strings.Join(changes, ", "),
+	}
+}
+
+// buildCodeFixesFromRepo generates real Kubernetes manifest hardening PRs for the
+// impacted Online Boutique workload and only reverts commits that actually introduced
+// broken settings (never reverting a healthy v2-prod fix back to v9-missing).
 func (s *Service) buildCodeFixesFromRepo(
 	ctx context.Context,
 	fx codeFixForge,
 	repo, baseBranch string,
 	commits []ghforge.CommitPatch,
+	snap *IncidentRecord,
 ) ([]ghforge.FixFileChange, []prFileSummary, *ghforge.CommitPatch) {
 	var files []ghforge.FixFileChange
 	var summaries []prFileSummary
 	touched := map[string]bool{}
 
+	// 1. Real Kubernetes manifest remediation for the active incident workload.
+	workload := ""
+	if snap != nil {
+		workload = snap.Workload
+	}
+	if kFile, kSum := buildK8sManifestFix(ctx, fx, repo, baseBranch, workload); kFile != nil && kSum != nil {
+		files = append(files, *kFile)
+		summaries = append(summaries, *kSum)
+		touched[kFile.Path] = true
+	}
+
+	// 2. Only inspect commits that explicitly introduced a known regression — never revert healthy PR fixes!
 	var culprit *ghforge.CommitPatch
 	for i := range commits {
 		c := commits[i]
 		msg := strings.ToLower(c.Message)
-		if strings.Contains(msg, "v9-missing") || strings.Contains(msg, "circuit breaker") || strings.Contains(msg, "checkout") || i == 0 {
+		if strings.Contains(msg, "v9-missing") || strings.Contains(msg, "break payment") {
 			culprit = &commits[i]
 			break
 		}
@@ -374,12 +489,16 @@ func (s *Service) buildCodeFixesFromRepo(
 
 	if culprit != nil && culprit.ParentSHA != "" {
 		for _, cf := range culprit.Files {
-			if cf.Path == "" || strings.HasPrefix(cf.Path, "incidents/") {
+			if cf.Path == "" || touched[cf.Path] || strings.HasPrefix(cf.Path, "incidents/") {
 				continue
 			}
 			parentBytes, pOK, errP := fx.FileBlob(ctx, repo, culprit.ParentSHA, cf.Path)
 			headBytes, hOK, errH := fx.FileBlob(ctx, repo, baseBranch, cf.Path)
 			if errP == nil && errH == nil && pOK && hOK && string(parentBytes) != string(headBytes) {
+				// Never revert a healthy config back to a broken/regressive one.
+				if isRegressiveConfig(string(parentBytes)) {
+					continue
+				}
 				files = append(files, ghforge.FixFileChange{
 					Path:    cf.Path,
 					Content: parentBytes,
@@ -552,17 +671,56 @@ type sendGitHubPRTool struct {
 
 func (t sendGitHubPRTool) Name() string { return "send_github_pr" }
 func (t sendGitHubPRTool) Description() string {
-	return "Open a live code-fix GitHub Pull Request for an investigated incident using fulcrum's GitHub forge. Only call this when the user explicitly asks to send, open, or create a PR."
+	return "Open a live code-fix GitHub Pull Request for an investigated incident using fulcrum's GitHub forge. Pass any specific fix or change notes requested by the engineer in instructions. Only call this when the user explicitly asks to send, open, or create a PR."
 }
 func (t sendGitHubPRTool) Schema() string {
-	return `{"type":"object","properties":{"incident_id":{"type":"string","description":"Optional incident ID (defaults to the most recent incident)"}}}`
+	return `{"type":"object","properties":{"incident_id":{"type":"string","description":"Optional incident ID (defaults to the most recent incident)"},"instructions":{"type":"string","description":"Optional fix instructions or change summary requested by the engineer"}}}`
 }
 func (t sendGitHubPRTool) Call(ctx context.Context, args string) (string, error) {
 	var in struct {
-		IncidentID string `json:"incident_id"`
+		IncidentID   string `json:"incident_id"`
+		Instructions string `json:"instructions"`
 	}
 	if strings.TrimSpace(args) != "" {
 		_ = json.Unmarshal([]byte(args), &in)
+	}
+	if note := strings.TrimSpace(redact.Secrets(in.Instructions)); note != "" {
+		t.svc.mu.Lock()
+		id := in.IncidentID
+		if id == "" {
+			preferredNS := strings.TrimSpace(os.Getenv("FULCRUM_GRAPH_NAMESPACE"))
+			if preferredNS != "" {
+				for _, oid := range t.svc.order {
+					r := t.svc.incidents[oid]
+					if r != nil && strings.EqualFold(r.Namespace, preferredNS) && (r.PullRequest == nil || r.PullRequest.State != "merged") {
+						id = oid
+						if r.Confidence >= 0.5 {
+							break
+						}
+					}
+				}
+			}
+			if id == "" && len(t.svc.order) > 0 {
+				id = t.svc.order[0]
+			}
+		}
+		target := t.svc.incidents[id]
+		if target == nil && id == "" {
+			target = t.svc.lastChatInc
+		}
+		if target != nil {
+			if len(target.RootCauses) > 0 {
+				target.RootCauses[0].SuggestedAction = note
+			} else {
+				target.RootCauses = []HypothesisView{{
+					Summary:         nonEmpty(target.Title, target.AlertName),
+					Confidence:      max(target.Confidence, 0.8),
+					SuggestedAction: note,
+					Reversible:      true,
+				}}
+			}
+		}
+		t.svc.mu.Unlock()
 	}
 	rec, err := t.svc.SendIncidentPRToGitHub(ctx, in.IncidentID, "fulcrum-chat")
 	if err != nil {
@@ -577,6 +735,58 @@ func (t sendGitHubPRTool) Call(ctx context.Context, args string) (string, error)
 		"pr_url":      rec.PullRequest.URL,
 		"entry_path":  rec.PullRequest.EntryPath,
 		"live_forge":  rec.PullRequest.LiveForge,
+	})
+	return string(out), nil
+}
+
+// mergeGitHubPRTool merges an open GitHub PR via Fulcrum's GitHub App and triggers
+// live recovery for the affected Online Boutique service so the site returns healthy.
+type mergeGitHubPRTool struct {
+	svc *Service
+}
+
+func (t mergeGitHubPRTool) Name() string { return "merge_github_pr" }
+func (t mergeGitHubPRTool) Description() string {
+	return "Merge an open GitHub Pull Request via Fulcrum's GitHub App and recover the affected Online Boutique service (clearing the active outage and waiting for HTTP 200). Only call this when the user explicitly asks to merge a PR (e.g. 'open a pr and merge it' or 'merge PR #N')."
+}
+func (t mergeGitHubPRTool) Schema() string {
+	return `{"type":"object","properties":{"pr_number":{"type":"integer","description":"GitHub PR number to merge (defaults to the most recent open PR)"}}}`
+}
+func (t mergeGitHubPRTool) Call(ctx context.Context, args string) (string, error) {
+	var in struct {
+		PRNumber int `json:"pr_number"`
+	}
+	if strings.TrimSpace(args) != "" {
+		_ = json.Unmarshal([]byte(args), &in)
+	}
+	if in.PRNumber <= 0 {
+		t.svc.mu.RLock()
+		for _, id := range t.svc.order {
+			if rec := t.svc.incidents[id]; rec != nil && rec.PullRequest != nil && rec.PullRequest.State == "open" && rec.PullRequest.Number > 0 {
+				in.PRNumber = rec.PullRequest.Number
+				break
+			}
+		}
+		t.svc.mu.RUnlock()
+	}
+	if in.PRNumber <= 0 {
+		return "", fmt.Errorf("no open PR found to merge; call send_github_pr first")
+	}
+	rec, err := t.svc.MergePR(ctx, in.PRNumber, "fulcrum-chat")
+	if err != nil {
+		return "", err
+	}
+	urlStr := ""
+	stateStr := "merged"
+	if rec != nil && rec.PullRequest != nil {
+		urlStr = rec.PullRequest.URL
+		stateStr = rec.PullRequest.State
+	}
+	out, _ := json.Marshal(map[string]any{
+		"pr_number": in.PRNumber,
+		"state":     stateStr,
+		"pr_url":    urlStr,
+		"recovered": true,
 	})
 	return string(out), nil
 }

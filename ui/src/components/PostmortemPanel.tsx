@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   AlertTriangle,
+  BookCheck,
   Check,
   ChevronDown,
   ChevronRight,
@@ -12,10 +13,29 @@ import {
   Quote,
   ShieldX,
   XCircle,
+  Zap,
 } from 'lucide-react';
-import type { IncidentRecord } from '../types';
+import type { IncidentRecord, MetricSnapshot } from '../types';
 import type * as React from 'react';
 import { exportReportPdf } from '../pdfExport';
+import { MetricSnapshotCard, parseMetricSnapshot } from './MetricSnapshotCard';
+
+interface ParsedSnapshotEntry {
+  step: number;
+  evidenceId: string;
+  snapshot: MetricSnapshot;
+}
+
+function extractMetricSnapshots(steps: IncidentRecord['steps']): ParsedSnapshotEntry[] {
+  const result: ParsedSnapshotEntry[] = [];
+  for (const st of steps) {
+    const snapshot = parseMetricSnapshot(st.output);
+    if (snapshot) {
+      result.push({ step: st.step, evidenceId: st.evidence_id, snapshot });
+    }
+  }
+  return result;
+}
 
 /**
  * PostmortemPanel — deterministic, client-side postmortem generation modeled on
@@ -28,6 +48,7 @@ import { exportReportPdf } from '../pdfExport';
  */
 interface Props {
   incident: IncidentRecord;
+  defaultOpen?: boolean;
 }
 
 function buildPostmortemMarkdown(inc: IncidentRecord): string {
@@ -87,13 +108,30 @@ function buildPostmortemMarkdown(inc: IncidentRecord): string {
     lines.push('');
   }
 
+  const snapshots = extractMetricSnapshots(inc.steps);
+  if (snapshots.length > 0) {
+    lines.push('## Metric snapshots');
+    lines.push('');
+    for (const { evidenceId, snapshot } of snapshots) {
+      const evTag = evidenceId ? ` (\`${evidenceId}\`)` : '';
+      const summaryPart = snapshot.summary ? ` — ${snapshot.summary}` : '';
+      const grafanaPart = snapshot.grafana_url ? ` · [Open in Grafana](${snapshot.grafana_url})` : '';
+      lines.push(`- **${snapshot.title}**${evTag}${summaryPart} · Query: \`${snapshot.query}\`${grafanaPart}`);
+    }
+    lines.push('');
+  }
+
   if (inc.steps.length > 0) {
     lines.push('## Evidence trail');
     lines.push('');
     lines.push('| # | Tool | Duration | Error | Output (first line) |');
     lines.push('|---|------|----------|-------|---------------------|');
     inc.steps.forEach((st, i) => {
-      const firstLine = (st.output || '').split('\n')[0].slice(0, 80).replace(/\|/g, '\\|');
+      const snap = parseMetricSnapshot(st.output);
+      const rawFirst = snap
+        ? `${snap.title}${snap.summary ? ` — ${snap.summary}` : ''}`
+        : (st.output || '').split('\n')[0];
+      const firstLine = rawFirst.slice(0, 80).replace(/\|/g, '\\|');
       lines.push(`| ${i + 1} | ${st.tool} | ${st.duration_ms}ms | ${st.error || '—'} | ${firstLine} |`);
     });
     lines.push('');
@@ -107,10 +145,24 @@ function buildPostmortemMarkdown(inc: IncidentRecord): string {
   return lines.join('\n');
 }
 
-export function PostmortemPanel({ incident }: Props) {
-  const [open, setOpen] = useState(false);
+export function PostmortemPanel({ incident, defaultOpen = false }: Props) {
+  const [open, setOpen] = useState(defaultOpen);
   const [copied, setCopied] = useState(false);
   const markdown = buildPostmortemMarkdown(incident);
+  const snapshots = extractMetricSnapshots(incident.steps);
+  const selfImprovementBadge = incident.recalled
+    ? {
+        label: 'Instant Recall',
+        className: 'border-[#5e6ad2]/40 bg-[#5e6ad2]/15 text-[#9cb0ff]',
+        icon: <Zap className="h-2.5 w-2.5" />,
+      }
+    : incident.pull_request?.state === 'merged'
+      ? {
+          label: 'Added to KB',
+          className: 'border-[#27a644]/35 bg-[#27a644]/15 text-[#7ce39c]',
+          icon: <BookCheck className="h-2.5 w-2.5" />,
+        }
+      : null;
 
   const handleCopy = async () => {
     await navigator.clipboard.writeText(markdown);
@@ -146,7 +198,17 @@ export function PostmortemPanel({ incident }: Props) {
         <div className="flex items-center gap-2.5">
           <FileText className="h-4 w-4 text-[#828fff]" />
           <div>
-            <div className="text-xs font-semibold text-[#f7f8f8]">Postmortem</div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-[#f7f8f8]">Incident Report &amp; Postmortem</span>
+              {selfImprovementBadge && (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${selfImprovementBadge.className}`}
+                >
+                  {selfImprovementBadge.icon}
+                  {selfImprovementBadge.label}
+                </span>
+              )}
+            </div>
             <div className="text-[11px] text-[#8a8f98]">
               Assembled from the verified investigation record — timeline, cause, ruled-out, gaps, cost
             </div>
@@ -156,28 +218,214 @@ export function PostmortemPanel({ incident }: Props) {
       </button>
 
       {open && (
-        <div className="border-t border-[#23252a] p-4">
-          <div className="mb-3 flex flex-wrap items-center gap-2">
-            <button
-              onClick={handleCopy}
-              className="linear-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
-            >
-              {copied ? <Check className="h-3.5 w-3.5 text-[#27a644]" /> : <Copy className="h-3.5 w-3.5" />}
-              {copied ? 'Copied' : 'Copy markdown'}
-            </button>
-            <button
-              onClick={handleDownloadPdf}
-              className="linear-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
-            >
-              <FileText className="h-3.5 w-3.5" />
-              Export PDF
-            </button>
+        <div className="space-y-4 border-t border-[#23252a] p-5">
+          {/* Header actions */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.04em] ${
+                  incident.severity === 'critical'
+                    ? 'bg-rose-500/15 text-rose-300'
+                    : 'bg-amber-500/15 text-amber-300'
+                }`}
+              >
+                {incident.severity || 'incident'}
+              </span>
+              <span className="font-mono text-[11px] text-[#8a8f98]">
+                {incident.namespace}/{incident.workload}
+              </span>
+              {incident.pull_request?.url && (
+                <a
+                  href={incident.pull_request.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded-full border border-[#27a644]/35 bg-[#27a644]/10 px-2.5 py-0.5 text-[10px] font-medium text-[#7ce39c] hover:bg-[#27a644]/20"
+                >
+                  <GitPullRequest className="h-3 w-3" /> PR #{incident.pull_request.number} · {incident.pull_request.state}
+                </a>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={handleCopy}
+                className="linear-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+              >
+                {copied ? <Check className="h-3.5 w-3.5 text-[#27a644]" /> : <Copy className="h-3.5 w-3.5" />}
+                {copied ? 'Copied' : 'Copy markdown'}
+              </button>
+              <button
+                onClick={handleDownloadPdf}
+                className="linear-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                Export PDF
+              </button>
+            </div>
           </div>
 
-          {/* Rendered view: headings, lists and links from the generated markdown */}
-          <div className="max-h-[480px] overflow-auto rounded-[8px] border border-[#23252a] bg-[#010102] p-4">
-            <Markdownish source={markdown} />
+          {/* Executive KPI Strip */}
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-[10px] border border-[#23252a] bg-[#0a0b0e] p-3.5">
+              <div className="text-[10px] font-medium uppercase tracking-[0.06em] text-[#62666d]">Duration</div>
+              <div className="mt-1 font-mono text-lg font-semibold text-[#f7f8f8]">
+                {(incident.duration_ms / 1000).toFixed(1)}s
+              </div>
+              <div className="mt-0.5 text-[10px] text-[#8a8f98]">{incident.usage?.model_calls ?? 0} model calls</div>
+            </div>
+            <div className="rounded-[10px] border border-[#23252a] bg-[#0a0b0e] p-3.5">
+              <div className="text-[10px] font-medium uppercase tracking-[0.06em] text-[#62666d]">Confidence</div>
+              <div className="mt-1 font-mono text-lg font-semibold text-[#f7f8f8]">
+                {Math.round(incident.confidence * 100)}%
+              </div>
+              <div className="mt-0.5 text-[10px] text-[#8a8f98]">
+                {incident.verified ? 'Adversarially verified' : 'Pending verification'}
+              </div>
+            </div>
+            <div className="rounded-[10px] border border-[#23252a] bg-[#0a0b0e] p-3.5">
+              <div className="text-[10px] font-medium uppercase tracking-[0.06em] text-[#62666d]">Evidence</div>
+              <div className="mt-1 font-mono text-lg font-semibold text-[#f7f8f8]">
+                {incident.steps.length}
+              </div>
+              <div className="mt-0.5 text-[10px] text-[#8a8f98]">
+                {snapshots.length} metric graph{snapshots.length === 1 ? '' : 's'} captured
+              </div>
+            </div>
+            <div className="rounded-[10px] border border-[#23252a] bg-[#0a0b0e] p-3.5">
+              <div className="text-[10px] font-medium uppercase tracking-[0.06em] text-[#62666d]">Review</div>
+              <div className="mt-1 text-lg font-semibold capitalize text-[#f7f8f8]">
+                {incident.diagnosis_review.status}
+              </div>
+              <div className="mt-0.5 text-[10px] text-[#8a8f98]">
+                {incident.recalled ? 'Instant Recall hit' : 'Fresh investigation'}
+              </div>
+            </div>
           </div>
+
+          {/* Incident Timeline Rail */}
+          <div className="flex flex-wrap items-center gap-2 rounded-[10px] border border-[#23252a] bg-[#0a0b0e] px-4 py-2.5 text-[11px]">
+            {[
+              { label: 'Detected', done: Boolean(incident.started_at), sub: incident.started_at ? new Date(incident.started_at).toLocaleTimeString() : '—' },
+              { label: 'Evidence Gathered', done: incident.steps.length > 0, sub: `${incident.steps.length} tool steps` },
+              { label: 'Root Cause', done: incident.root_causes.length > 0, sub: incident.verdict || '—' },
+              { label: 'Slack Alert', done: Boolean(incident.slack_card?.delivered_live), sub: incident.slack_card?.delivered_live ? 'Sent live' : 'Local' },
+              { label: 'Fix PR', done: Boolean(incident.pull_request), sub: incident.pull_request ? `#${incident.pull_request.number} ${incident.pull_request.state}` : 'Open in Lory' },
+            ].map((stage, idx, arr) => (
+              <div key={stage.label} className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5">
+                  <span className={`h-2 w-2 rounded-full ${stage.done ? 'bg-[#27a644]' : 'bg-[#343742]'}`} />
+                  <span className={stage.done ? 'font-medium text-[#f7f8f8]' : 'text-[#62666d]'}>{stage.label}</span>
+                  <span className="font-mono text-[10px] text-[#62666d]">{stage.sub}</span>
+                </div>
+                {idx < arr.length - 1 && <span className="text-[#343742]">→</span>}
+              </div>
+            ))}
+          </div>
+
+          {/* Root Cause & Impact Cards */}
+          <div className="grid gap-3 md:grid-cols-2">
+            <div className="rounded-[10px] border border-[#5e6ad2]/35 bg-[#0f111a] p-4">
+              <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#828fff]">
+                <AlertTriangle className="h-3.5 w-3.5" /> Root Cause
+              </div>
+              {incident.root_causes.length > 0 ? (
+                <div className="space-y-2 text-xs text-[#e6e9ef]">
+                  {incident.root_causes.map((rc, i) => (
+                    <div key={i}>
+                      <div className="font-medium text-[#f7f8f8]">{rc.summary}</div>
+                      {rc.change_ref && (
+                        <div className="mt-1 inline-flex items-center gap-1 font-mono text-[10px] text-[#828fff]">
+                          <GitCommit className="h-3 w-3" /> {rc.change_ref}
+                        </div>
+                      )}
+                      {rc.suggested_action && (
+                        <div className="mt-1.5 rounded bg-[#141724] px-2.5 py-1.5 text-[11px] text-[#c5cbff]">
+                          Suggested: {rc.suggested_action}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-[#8a8f98]">
+                  {incident.title || 'No confirmed root cause recorded yet.'}
+                </p>
+              )}
+            </div>
+
+            <div className="rounded-[10px] border border-[#23252a] bg-[#0a0b0e] p-4">
+              <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#8a8f98]">
+                <Quote className="h-3.5 w-3.5 text-[#5e6ad2]" /> Evidence Highlights
+              </div>
+              {incident.root_causes[0]?.evidence?.length ? (
+                <ul className="space-y-1.5 text-xs text-[#d0d6e0]">
+                  {incident.root_causes[0].evidence.slice(0, 4).map((ev, i) => (
+                    <li key={i} className="flex items-start gap-2">
+                      <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-[#5e6ad2]" />
+                      <span className="break-words">{ev}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-xs text-[#8a8f98]">
+                  {incident.steps.length} tool observations recorded in the investigation trail below.
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Live Metric Snapshots Grid */}
+          {snapshots.length > 0 && (
+            <div className={snapshots.length > 1 ? 'grid gap-3 md:grid-cols-2' : ''}>
+              {snapshots.map(({ step, evidenceId, snapshot }, idx) => (
+                <MetricSnapshotCard
+                  key={`${evidenceId || step}-${idx}`}
+                  snapshot={snapshot}
+                  evidenceId={evidenceId}
+                  compact
+                />
+              ))}
+            </div>
+          )}
+
+          {/* Ruled-Out & Data Gaps */}
+          {(incident.ruled_out.length > 0 || incident.data_gaps.length > 0) && (
+            <div className="grid gap-3 md:grid-cols-2">
+              {incident.ruled_out.length > 0 && (
+                <div className="rounded-[10px] border border-[#23252a] bg-[#0a0b0e] p-4">
+                  <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#8a8f98]">
+                    <XCircle className="h-3.5 w-3.5 text-[#62666d]" /> Ruled Out ({incident.ruled_out.length})
+                  </div>
+                  <ul className="space-y-1 text-xs text-[#9b9ea8]">
+                    {incident.ruled_out.map((r, i) => (
+                      <li key={i}>• {r}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {incident.data_gaps.length > 0 && (
+                <div className="rounded-[10px] border border-amber-500/25 bg-amber-500/[0.04] p-4">
+                  <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-amber-300">
+                    <ShieldX className="h-3.5 w-3.5" /> Data Gaps ({incident.data_gaps.length})
+                  </div>
+                  <ul className="space-y-1 text-xs text-amber-100/80">
+                    {incident.data_gaps.map((g, i) => (
+                      <li key={i}>• {g}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Collapsible Full Markdown Export View */}
+          <details className="rounded-[10px] border border-[#23252a] bg-[#010102]">
+            <summary className="cursor-pointer px-4 py-2.5 text-[11px] font-medium text-[#8a8f98] hover:text-[#f7f8f8]">
+              View full Markdown postmortem ({markdown.split('\n').length} lines)
+            </summary>
+            <div className="max-h-[420px] overflow-auto border-t border-[#23252a] p-4">
+              <Markdownish source={markdown} />
+            </div>
+          </details>
         </div>
       )}
     </div>
