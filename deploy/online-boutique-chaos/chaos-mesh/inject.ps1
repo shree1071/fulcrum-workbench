@@ -2,11 +2,13 @@ param(
     [Parameter(Mandatory=$true)]
     [ValidateSet("attack","currency-down","pod-kill","network-delay","partition","cpu-stress","http-abort","dns-fail","recover")]
     [string]$Experiment,
-    [string]$Context = "kind-fulcrum-test"
+    [string]$Context = "kind-fulcrum-test",
+    [string]$RunId = [guid]::NewGuid().ToString()
 )
 
 $ErrorActionPreference = "Stop"
 $expDir = Join-Path $PSScriptRoot "experiments"
+. (Join-Path $PSScriptRoot 'notice.ps1')
 
 function Get-StorefrontCode {
     param([string]$Url = "http://127.0.0.1:8081/")
@@ -35,6 +37,7 @@ if ($Experiment -eq "recover") {
         Start-Sleep -Seconds 2
     }
     if ($code -ne 200) { throw "Storefront recovery unconfirmed. Port 8081 returned $code (0 means no HTTP response)." }
+    Publish-BoutiqueNotice -Phase recovered -RunId $RunId
     Write-Host "==> Recovered. Storefront http://127.0.0.1:8081/ -> HTTP $code"
     exit 0
 }
@@ -58,6 +61,7 @@ kubectl --context $Context apply -f $file
 if ($LASTEXITCODE -ne 0) { throw "Failed to apply $file." }
 
 if ($Experiment -in @("attack", "currency-down")) {
+    Publish-BoutiqueNotice -Phase started -RunId $RunId
     Write-Host "==> Waiting for http://127.0.0.1:8081/ to return HTTP 500..."
     $code = 0
     for ($i = 1; $i -le 15; $i++) {
@@ -66,6 +70,7 @@ if ($Experiment -in @("attack", "currency-down")) {
         Start-Sleep -Seconds 2
     }
     if ($code -ne 500) { throw "Expected HTTP 500 on port 8081, got $code. Check PodChaos and run recover." }
+    Publish-BoutiqueNotice -Phase outage -RunId $RunId
     Write-Host "==> Attack active. Storefront http://127.0.0.1:8081/ -> HTTP $code"
 }
 

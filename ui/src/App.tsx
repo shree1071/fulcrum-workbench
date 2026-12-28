@@ -49,6 +49,7 @@ import { DocsPage } from './components/DocsPage';
 import { LiveReportsPage } from './components/LiveReportsPage';
 import { IncidentDelivery } from './components/IncidentDelivery';
 import { LiveTelemetryAtlas } from './components/LiveTelemetryAtlas';
+import { BoutiqueNotice } from './components/BoutiqueNotice';
 import { OnboardingWizard } from './components/OnboardingWizard';
 import { PoliciesPage } from './components/PoliciesPage';
 import { RunbooksPage } from './components/RunbooksPage';
@@ -903,6 +904,7 @@ export function App({ initialPage = 'landing', connector = null }: { initialPage
                 </div>
               </div>
 
+              {!sandbox() && <BoutiqueNotice open={viewIncident} />}
               {!selectedId ? <IncidentInbox rows={filteredIncidents} query={invSearch} search={setInvSearch} open={viewIncident}/> : <>
               <button type="button" className="text-sm text-indigo-300 hover:underline" onClick={()=>setSelectedId(null)}>← All incidents</button>
               {!activeIncident && <p className="text-sm text-zinc-400">{state?'Incident unavailable in this workspace.':'Loading incident…'}</p>}

@@ -55,6 +55,19 @@ kubectl --context kind-fulcrum-test -n boutique logs deployment/frontend --since
 | HTTP 500 and the page or frontend log mentioning currencies | The shopper sees the failure. A 500 alone does not identify the dependency. A connection failure points to a different problem. |
 | Frontend readiness and the service graph | The frontend can remain ready while a downstream call fails. Treat graph neighbors as possible impact until you exercise those paths. |
 
+### What the banner proves
+
+Keep **Incidents** open on localhost. The [notification helper](../deploy/online-boutique-chaos/chaos-mesh/notice.ps1) writes the latest observation to the local UI build. The page reads it every 2.5 seconds. There is no desktop popup or extra notification output.
+
+| Banner | What to say |
+| --- | --- |
+| Experiment started | “The script applied the manifest. We’re waiting for a real request to fail.” |
+| Storefront returned HTTP 500 | “The script saw a failed request on port 8081. Grafana’s delivery is a separate check.” |
+| View incident | “The full wrapper matched a firing event to this incident ID. Let’s inspect it.” |
+| Storefront returned HTTP 200 | “The rollout completed and port 8081 answered successfully. I’ll confirm port 8082 and reload the shop.” |
+
+Use the built UI from this checkout with `-ui-dir ui/dist`. If the banner is missing, check [the local notice](http://127.0.0.1:8080/boutique-notice.json) and refresh the page after rebuilding. The initial file contains `{}`. The start notice expires after 90 seconds, the outage notice after five minutes and the recovery notice after 30 seconds. Expiry alone does not establish recovery. The lower-level `inject.ps1` publishes the status only. Use the wrapper for the Grafana link.
+
 ## 3. Follow the alert into Fulcrum
 
 > Prometheus collects Kubernetes metrics. Grafana evaluates the rules and sends a webhook. Fulcrum decides whether to open an investigation or attach the signal to a related one. We can inspect that decision before we read the AI’s diagnosis.

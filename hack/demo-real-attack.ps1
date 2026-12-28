@@ -68,7 +68,8 @@ if ($Action -eq 'attack') {
         $seenEvents[(Get-WebhookEventKey -Event $event)] = $true
     }
     Write-Host '==> Applying a real Chaos Mesh currencyservice pod failure...' -ForegroundColor Cyan
-    & $injectScript attack -Context $Context
+    $runId = [guid]::NewGuid().ToString()
+    & $injectScript attack -Context $Context -RunId $runId
     if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "Chaos Mesh attack failed with exit code $LASTEXITCODE" }
 
     $codes = Get-StorefrontStatuses
@@ -97,6 +98,8 @@ if ($Action -eq 'attack') {
     }
 
     $record = $incident[0]
+    . (Join-Path (Split-Path -Parent $injectScript) 'notice.ps1')
+    Publish-BoutiqueNotice -Phase linked -RunId $runId -IncidentId $record.id
     Write-Host "==> Fulcrum received the real alert and shows it in Incidents: $($record.id)" -ForegroundColor Green
     Write-Host "    Alert: $($matchedEvent.alert_name) ($($matchedEvent.action)) at $($matchedEvent.timestamp)"
     Write-Host "    Source: $($matchedEvent.namespace)/$($matchedEvent.workload) | fingerprint: $($matchedEvent.fingerprint)"

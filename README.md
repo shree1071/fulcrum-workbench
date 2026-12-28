@@ -6,7 +6,7 @@
 
 **AI SRE & Change-Aware Incident Control Plane — powered by Google Gemini (`gemini-3-flash-preview` / `gemini-2.5-flash`), 9-service Online Boutique telemetry & heatmaps, Chaos Mesh (`chaos-mesh/chaos-mesh`) fault injection, Team Runbooks, PDF Live Reports, compact Slack/Teams ChatOps, and human-approved GitHub code-fix PRs.**
 
-### 🌐 Live UI Preview → **[fulcrum-sre.vercel.app](https://fulcrum-sre.vercel.app)** · 🎤 **[Judge Demo Guide](docs/JUDGE_DEMO_GUIDE.md)** · 📖 **[Detailed Engineering Docs](docs/DOCUMENTATION.md)** · 🛒 **[Online Boutique + Chaos Mesh Repo](https://github.com/shree1071/online-boutique-chaos)** · 🗺️ **[Plan & Architecture](PLAN.md)**
+### 🌐 Live UI Preview → **[fulcrum-sre.vercel.app](https://fulcrum-sre.vercel.app)** · 🎤 **[Judge Demo Script](docs/JUDGE_LIVE_DEMO.md)** · 📖 **[Detailed Engineering Docs](docs/DOCUMENTATION.md)** · 🛒 **[Online Boutique + Chaos Mesh Repo](https://github.com/shree1071/online-boutique-chaos)** · 🗺️ **[Plan & Architecture](PLAN.md)**
 
 [![Live Demo](https://img.shields.io/badge/demo-fulcrum--sre.vercel.app-6366f1?style=flat-square)](https://fulcrum-sre.vercel.app)
 [![Model](https://img.shields.io/badge/Gemini-2.5_Flash_%7C_3_Flash-4285F4?style=flat-square&logo=google&logoColor=white)](https://ai.google.dev/gemini-api/docs)
@@ -17,6 +17,43 @@
 </div>
 
 ---
+
+## Live demo for judges
+
+**[Presenter script and evidence checklist](docs/JUDGE_LIVE_DEMO.md)** · [One-minute version](docs/JUDGE_LIVE_DEMO.md#one-minute-version) · [Architecture and Q&A](docs/JUDGE_DEMO_GUIDE.md) · [Lab setup](#kubernetes-on-docker-desktop)
+
+> A shopper sees a 500 error even though the frontend is running. We’ll trace the request to the currency service, follow the monitoring alert into Fulcrum and reload the same page after recovery.
+
+The [Chaos Mesh experiment](deploy/online-boutique-chaos/chaos-mesh/experiments/07-currency-pod-failure.yaml) makes all `app=currencyservice` pods in `boutique` unavailable for up to five minutes. The frontend needs the list of currencies to render the store. When that call fails, it can return HTTP 500 even while its own pod stays ready.
+
+Run PowerShell from the repository root in the dedicated `kind-fulcrum-test` lab. Open [Incidents](http://127.0.0.1:8080/?workspace=investigations), [Grafana](http://127.0.0.1:3001/alerting/list) and the [store](http://127.0.0.1:8081/). Both local ports `8081` and `8082` must forward to the same frontend. **Recovery clears all five supported Chaos Mesh experiment types in `boutique` and restarts `currencyservice`.**
+
+**Start the outage and follow the alert**
+
+```powershell
+.\hack\demo-real-attack.ps1 attack
+```
+
+The local **Incidents** page shows a banner when the experiment starts. It turns red when the script measures HTTP 500 on port 8081. The wrapper adds **View incident** after matching a Grafana event to a listed ID. Recovery shows a green confirmation for 30 seconds. The banner works independently of Grafana and never creates an incident.
+
+Both PowerShell entry points publish to the local Workbench’s `ui/dist/boutique-notice.json`. Build the UI first and serve that directory from this checkout. [See how to distinguish a script notification from an alert](docs/JUDGE_LIVE_DEMO.md#what-the-banner-proves).
+
+| What to show | How to verify it |
+| --- | --- |
+| Healthy baseline | The wrapper checks both homepages return 200 and prints the currency pods it will watch. |
+| Customer impact | Watch for 500 on both ports. Show the currency lookup error, the PodChaos conditions and the loss of pod readiness. |
+| Detection | A Grafana rule fires on metrics from Prometheus. The wrapper looks for a new firing event with a matching workload and checks the returned ID against `GET /api/incidents`. |
+| Investigation | `opened` starts an investigation. `correlated` attaches the signal to an existing record. Follow the event’s ID even if the number of incidents stays constant. Compare Lory’s explanation with the raw events. |
+
+**Recover after showing the incident, even if the alert wait times out**
+
+```powershell
+.\hack\demo-real-attack.ps1 recover
+```
+
+Show the rollout finishing, ready currency replicas, both HTTP 200 responses and the reloaded catalogue. A completed investigation alone cannot prove recovery. Grafana may send its resolved notification later.
+
+In rehearsal, the store took about 15–20 seconds to fail. The [wrapper](hack/demo-real-attack.ps1) allows another 90 seconds for a matching incident by default. [See the recorded timeline](docs/JUDGE_LIVE_DEMO.md#what-happened-in-rehearsal) or [diagnose missing alerts](docs/JUDGE_LIVE_DEMO.md#if-something-goes-wrong).
 
 ## 1. Problem Statement & Product Scope
 
@@ -42,7 +79,7 @@ Built for the **NTT DATA Google Cloud Business Unit Challenge**, Fulcrum solves 
 
 **[Run the live Service Graph](docs/SERVICE_GRAPH.md)** to connect a Kubernetes namespace, import a GitHub repository or local folder, trace configured dependencies and open a cited Lory report alongside chat. The Live cluster view separates deployment readiness, application responses and health probes.
 
-Verified live against our Kubernetes (`kind`) Online Boutique cluster + Slack `#all-fulcrum-online-botique` + GitHub App [`shree1071/online-boutique-chaos`](https://github.com/shree1071/online-boutique-chaos) **above all automated benchmark & unit-test suites below**:
+The following screenshots and PR #6 describe an earlier payment incident. The [currency outage walkthrough](#live-demo-for-judges) has its own evidence and recovery steps.
 
 | Live Service Map (`payment` `ORIGIN`) | Compact Slack Alert (`#all-fulcrum-online-botique`) |
 | :---: | :---: |
@@ -54,7 +91,7 @@ Verified live against our Kubernetes (`kind`) Online Boutique cluster + Slack `#
 
 | Pipeline Stage | Observed Live Evidence & Verification |
 | :--- | :--- |
-| **Chaos Mesh Injection** | `PodChaos` (`01-payment-pod-kill.yaml`) + `07-currency-pod-failure.yaml` disrupted `boutique` pods (`http://127.0.0.1:3000` → `HTTP 500`) |
+| **Chaos Mesh Injection** | The payment exercise uses `01-payment-pod-kill.yaml`. The currency demo uses `07-currency-pod-failure.yaml` and checks the storefront on ports `8081` and `8082`. |
 | **Live Service Map Localization** | Pinpointed **`payment`** (`ORIGIN`, `95%` err, `2.00 req/s`, `5ms` p95) → **`checkout`** (`95%` err, `1.89 req/s`) → **`frontend`** (`23%` err, `7.74 req/s`, `724ms` p95) while `cart`, `shipping`, `catalog`, `currency`, `inventory`, `recommendation` stayed green |
 | **Change-Aware Attribution** | `what_changed` + `pod_status` + `search_runbooks` localized regression commit **`14d3432`** (`src/paymentservice/payment-config.json`: `signingProfile: "v9-missing"`, `circuitBreakerEnabled: false`) with **`95%` High Confidence · `2/2` evidence traced** |
 | **Compact Slack Block Kit Alert** | Delivered live to `#all-fulcrum-online-botique` (`fulcrum` agent, read-only reversible steps, human approval gate) |
@@ -79,7 +116,7 @@ flowchart LR
     P -. "Merged KB -> Instant Recall" .-> B
 ```
 
-1. **Incident arrives:** Fired from the Online Boutique Chaos Mesh Fault Suite (`POST /api/chaos/inject`), container/cluster health watchdog, or `POST /api/incidents/trigger`.
+1. **Incident intake** supports Grafana webhooks (`POST /api/webhooks/grafana`), the Fault Suite (`POST /api/chaos/inject`), health monitoring and manual triggers (`POST /api/incidents/trigger`). The live judge demo uses Grafana.
 2. **Evidence-bounded ReAct investigation (`LoopInvestigator`):** Gemini calls read-only diagnostic tools (`what_changed`, `search_runbooks`, `pod_status`, `kube_events`, `query_metrics`, `query_logs`, `network_drops`) with secret redaction ([`internal/redact/`](internal/redact/)) and `<untrusted_data>` wrapping ([`internal/untrusted/`](internal/untrusted/)). Every tool observation is stamped with a stable evidence handle (`EV-001`, `EV-002`, ...) and inspectable in the split-pane **Trace Inspector (`View Trace`)**.
 3. **Adversarial Verification (`verifyFindings`):** A verification pass checks surviving root causes against the actual tool transcript, separates confirmed findings from `ruled_out`, `data_gaps`, and `unresolved`, and computes `Traced / Total` grounding.
 4. **Live Service Map, Heatmaps & PDF Live Reports:** The **Incidents** dashboard renders all 9 Online Boutique microservices across 4 tiers (`ENTRY` → `L1` → `L2` → `DOWNSTREAM`) with live-measured Bezier call edges and `ORIGIN` badges, alongside **`ERROR RATIO HEATMAP`** (`10×10s` rolling windows), synchronized `SERVICES` breakdown charts, and **`Live Reports` / `Postmortem`** with BEFORE/AFTER topology diffs, Gemini-authored custom dashboards, and native **`Export PDF`** downloads.
@@ -163,6 +200,8 @@ The [three-container checkout lab](demo-ecommerce/docker-compose.yml) tests HTTP
 | [`04-redis-cart-cpu-stress.yaml`](deploy/online-boutique-chaos/chaos-mesh/experiments/04-redis-cart-cpu-stress.yaml) | `StressChaos` | `redis-cart` (`inventory`) | `95%` CPU load + `128MB` memory stress stalling `cart` & `inventory` |
 | [`05-frontend-http-abort.yaml`](deploy/online-boutique-chaos/chaos-mesh/experiments/05-frontend-http-abort.yaml) | `HTTPChaos` | `frontend` (`POST /cart/checkout`) | Aborts customer checkout requests at `:8080` (`HTTP 503`) |
 | [`06-currency-dns-chaos.yaml`](deploy/online-boutique-chaos/chaos-mesh/experiments/06-currency-dns-chaos.yaml) | `DNSChaos` | `currencyservice` | NXDOMAIN DNS failure breaking currency formatting across `checkout` & `catalog` |
+| [`07-currency-pod-failure.yaml`](deploy/online-boutique-chaos/chaos-mesh/experiments/07-currency-pod-failure.yaml) | `PodChaos` | `currencyservice` | The [judge demo](#live-demo-for-judges) interrupts currency lookups and checks for a storefront 500. |
+| [`08-frontend-currency-partition.yaml`](deploy/online-boutique-chaos/chaos-mesh/experiments/08-frontend-currency-partition.yaml) | `NetworkChaos` | `frontend` ↔ `currencyservice` | Blocks communication in both directions for five minutes. Pods can remain ready. |
 
 See the [kind setup](#kubernetes-on-docker-desktop) and [controlled payment failure](#optional-controlled-failure-with-chaos-mesh) for explicit context selection, observation and recovery.
 
@@ -223,7 +262,7 @@ Measured after final code edits on `2026-12-13` (non-cached Go test runs with `-
 
 | Requirement | Status in Fulcrum |
 | :--- | :--- |
-| Reproducible microservices faults | **Verified**: Google Cloud Online Boutique ([`shree1071/online-boutique-chaos`](https://github.com/shree1071/online-boutique-chaos)) + 6 Chaos Mesh CRDs (`PodChaos`, `NetworkChaos`, `StressChaos`, `HTTPChaos`, `DNSChaos`) + 14 documented fault scenarios |
+| Reproducible microservices faults | **Verified**: Google Cloud Online Boutique ([`shree1071/online-boutique-chaos`](https://github.com/shree1071/online-boutique-chaos)) + 8 Chaos Mesh experiments across 5 resource kinds (`PodChaos`, `NetworkChaos`, `StressChaos`, `HTTPChaos`, `DNSChaos`) + 14 documented fault scenarios |
 | Meaningful Gemini use (`2.5-flash` / `3-flash` / `3.1-lite`) | **Verified live**: ReAct loop, adversarial verifier, chat assistant, `search_runbooks`, PDF Live Reports builder, Instant Recall reranker |
 | Checkable evidence & uncertainty | **Verified live**: Clickable `EV-001`.. IDs, split-pane **Trace Inspector**, `Traced/Total` grounding score, `OK/ERROR/EMPTY` badges, explicit `data_gaps` |
 | Guarded Runbooks & Human Control | **Verified live**: Team Runbooks UI + `search_runbooks`, Confirm/Correct/Reject, Dry-Run Preview, fail-closed Approve/Reject, on-demand GitHub PR |
@@ -568,7 +607,7 @@ To run **zero-token Grafana Unified Alerting → Fulcrum Webhook correlation** o
                relativeTimeRange: { from: 300, to: 0 }
                datasourceUid: prometheus
                model:
-                 expr: sum by (pod) (kube_pod_container_status_ready{namespace="boutique"} == 0)
+                 expr: sum by (pod) (kube_pod_container_status_ready{namespace="boutique"} == bool 0)
                  instant: true
                  refId: A
              - refId: B
@@ -707,20 +746,18 @@ To run **zero-token Grafana Unified Alerting → Fulcrum Webhook correlation** o
    & "$env:TEMP\fulcrum.exe" workbench -addr 127.0.0.1:8080 -ui-dir ui/dist -model gemini-2.5-flash
    ```
 
-5. **Verify Grafana rules + webhook correlation end-to-end:**
-   - Open [Grafana Alert Rules](http://127.0.0.1:3001/alerting/list) (confirm all **5 rules**), [Contact Points](http://127.0.0.1:3001/alerting/notifications) (`fulcrum-webhook`), and [Notification Policies](http://127.0.0.1:3001/alerting/routes).
-   - Send a correlated test webhook (returns `action=correlated` with `llm_skipped=true` when an active `currencyservice` incident exists):
-     ```powershell
-     curl.exe -X POST http://127.0.0.1:8080/api/webhooks/grafana `
-       -H "Content-Type: application/json" `
-       -d '{"status":"firing","alerts":[{"status":"firing","labels":{"alertname":"BoutiqueDeploymentUnavailable","namespace":"boutique","deployment":"checkoutservice","severity":"critical"}}]}'
-     Invoke-RestMethod http://127.0.0.1:8080/api/webhooks/grafana/status
-     ```
-   - Trigger a real `HTTP 500` outage on `:8081` (`currencyservice` pod failure) — on single-node `kind`, ensure `chaos-daemon` uses `--runtime containerd --runtime-socket-path /host-run/containerd/containerd.sock` and `chaos-controller-manager` has `ENABLE_LEADER_ELECTION=false`:
-     ```powershell
-     kubectl --context kind-fulcrum-test apply -f "deploy/online-boutique-chaos/chaos-mesh/experiments/07-currency-pod-failure.yaml"
-     ```
-   - Check **Service Graph** (`currency` red `ORIGIN` + `SPOF`), **Incidents → Monitors** (live webhook counters + `PROVEN`/`SILENT` badges), **Learning Loop** (`Sync merged PRs`), and tell **Lory** `"open a pr and merge it"` to fix and recover `:8081`. See [docs/JUDGE_DEMO_GUIDE.md](docs/JUDGE_DEMO_GUIDE.md) for the full 60-second demo script and Q&A.
+5. **Verify the complete Grafana path**
+
+   Open [Alert Rules](http://127.0.0.1:3001/alerting/list), [Contact Points](http://127.0.0.1:3001/alerting/notifications) and [Notification Policies](http://127.0.0.1:3001/alerting/routes). Confirm that `fulcrum-webhook` points to the running Workbench and that the rules receive metrics. Follow the [two-command demo](#live-demo-for-judges) to exercise the path from Kubernetes to a listed incident.
+
+   On single-node `kind`, check the Chaos Mesh daemon’s containerd socket and controller if the experiment never injects. In the rehearsal lab the daemon used `--runtime containerd --runtime-socket-path /host-run/containerd/containerd.sock` and the controller used `ENABLE_LEADER_ELECTION=false`.
+
+   To inspect delivery without generating an alert, use the read-only status endpoint.
+
+   ```powershell
+   (Invoke-RestMethod 'http://127.0.0.1:8080/api/webhooks/grafana/status').events |
+       Select-Object -First 5 timestamp, alert_name, workload, status, action, incident_id
+   ```
 
 #### Connect the live graph
 
