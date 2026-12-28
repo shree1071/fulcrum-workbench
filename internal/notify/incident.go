@@ -40,16 +40,27 @@ func SplitSlack(n providers.Notifier) (*IncidentSlack, providers.Notifier) {
 }
 
 func (s *IncidentSlack) Alert(ctx context.Context, id, text string) (string, error) {
-	payload := map[string]any{"text": escapeMrkdwn(text), "mrkdwn": false, "unfurl_links": false}
-	// Only link to an operator-configured UI. Never derive a destination from an incoming alert.
-	base, err := url.Parse(strings.TrimSpace(os.Getenv("FULCRUM_WORKBENCH_URL")))
-	if err == nil && base.Hostname() != "" && base.User == nil && base.RawQuery == "" && base.Fragment == "" &&
-		(base.Scheme == "https" || base.Scheme == "http" && (base.Hostname() == "localhost" || base.Hostname() == "127.0.0.1")) {
-		base.Path = strings.TrimSuffix(base.Path, "/") + "/"
-		base.RawQuery = "workspace=investigations&incident=" + url.QueryEscape(id)
-		payload["blocks"] = []any{
-			map[string]any{"type": "section", "text": map[string]string{"type": "plain_text", "text": text}},
-			map[string]any{"type": "section", "text": map[string]string{"type": "mrkdwn", "text": "<" + base.String() + "|View incident graph in Fulcrum>"}},
+	return s.AlertWithBlocks(ctx, id, text, nil)
+}
+
+// AlertWithBlocks sends an incident root alert with optional Slack Block Kit
+// blocks (headers, fields, emojis, and interactive buttons) while keeping text
+// as the notification fallback.
+func (s *IncidentSlack) AlertWithBlocks(ctx context.Context, id, text string, blocks []any) (string, error) {
+	payload := map[string]any{"text": escapeMrkdwn(text), "mrkdwn": true, "unfurl_links": false}
+	if len(blocks) > 0 {
+		payload["blocks"] = blocks
+	} else {
+		// Only link to an operator-configured UI. Never derive a destination from an incoming alert.
+		base, err := url.Parse(strings.TrimSpace(os.Getenv("FULCRUM_WORKBENCH_URL")))
+		if err == nil && base.Hostname() != "" && base.User == nil && base.RawQuery == "" && base.Fragment == "" &&
+			(base.Scheme == "https" || base.Scheme == "http" && (base.Hostname() == "localhost" || base.Hostname() == "127.0.0.1")) {
+			base.Path = strings.TrimSuffix(base.Path, "/") + "/"
+			base.RawQuery = "workspace=investigations&incident=" + url.QueryEscape(id)
+			payload["blocks"] = []any{
+				map[string]any{"type": "section", "text": map[string]string{"type": "plain_text", "text": text}},
+				map[string]any{"type": "section", "text": map[string]string{"type": "mrkdwn", "text": "<" + base.String() + "|View incident graph in Fulcrum>"}},
+			}
 		}
 	}
 	if s.hook != nil {
