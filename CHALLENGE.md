@@ -64,7 +64,7 @@ We cloned [`shree1071/fulcrum`](https://github.com/shree1071/fulcrum) and built 
 # Optional: enable live Gemini API calls
 $env:GEMINI_API_KEY = "your-gemini-api-key"
 
-# Build UI + Go binary and launch http://127.0.0.1:8080
+# Build UI + Go binary and launch http://127.0.0.1:8083 (the direct local backend)
 .\hack\workbench-demo.ps1
 ```
 

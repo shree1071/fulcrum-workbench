@@ -318,16 +318,16 @@ $labDir = Join-Path $env:TEMP ("fulcrum-lab-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $labDir | Out-Null
 Push-Location $labDir
 try {
-    & "$env:TEMP\fulcrum.exe" workbench -offline -addr 127.0.0.1:8080 -ui-dir $uiDir
+    & "$env:TEMP\fulcrum.exe" workbench -offline -addr 127.0.0.1:8083 -ui-dir $uiDir
 } finally {
     Pop-Location
 }
 ```
 
-Open [the operator UI](http://127.0.0.1:8080/) and check the API from another terminal.
+Open [the operator UI](http://127.0.0.1:8083/) and check the API from another terminal. This direct mode is for isolated local development; the Clerk-protected demo uses port 8080 as its public entry point.
 
 ```powershell
-curl.exe -sS -o NUL -w "Workbench HTTP %{http_code}\n" http://127.0.0.1:8080/api/state
+curl.exe -sS -o NUL -w "Workbench HTTP %{http_code}\n" http://127.0.0.1:8083/api/state
 ```
 
 Expect HTTP 200. The `-offline` flag controls the model. Keep credentials out of the process when testing without external writes. Keep this operator endpoint on loopback. Stop it with **Ctrl+C** before running the live launcher on the same port.
@@ -335,7 +335,7 @@ Expect HTTP 200. The `-offline` flag controls the model. Keep credentials out of
 **Test the incident inbox without a live alert.** Only use this on the isolated workbench above. The POST creates a local investigation. A workbench configured for Slack can send a real notification even with the model offline.
 
 ```powershell
-$api = 'http://127.0.0.1:8080/api'
+$api = 'http://127.0.0.1:8083/api'
 $body = @{
     alert_name = 'LocalCheckoutReview'
     namespace = 'boutique'
@@ -359,7 +359,7 @@ npm.cmd --prefix ui run accounts:test
 npm.cmd --prefix ui run accounts
 ```
 
-Open [the landing page](http://127.0.0.1:8787/). See [account setup](ui/ACCOUNTS.md) for Clerk, local SQLite storage, the operator backend and optional Supabase sync. No local Supabase stack is required for this walkthrough. Keep environment files, database files, tokens and private keys outside Git.
+Open [the landing page](http://127.0.0.1:8080/). This is the only public Fulcrum entry point; port 8083 is an internal loopback backend. See [account setup](ui/ACCOUNTS.md) for Clerk, local SQLite storage, the operator backend and Supabase sync. Clerk Organizations are optional, so personal accounts still work; the account control can create or switch organizations and open member management. The Reports page stores uploaded PDFs and generated incident postmortems in a private, RLS-protected Supabase bucket. No local Supabase stack is required for this walkthrough. Keep environment files, database files, tokens and private keys outside Git.
 
 1. Choose **Explore demo → Service Graph → Import repository**. Paste `https://github.com/shree1071/online-boutique-chaos` and select **Build graph**. Alternatively, use **Choose folder** on a local checkout.
 2. Inspect **Graph inputs**, **GitHub coverage** and **Repository topology**. Select a service and trace its callers and dependencies. Compare the declared nodes with the services that have measurements. An unmatched service has unknown health.
@@ -727,7 +727,7 @@ To run **zero-token Grafana Unified Alerting → Fulcrum Webhook correlation** o
    .\bin\grafana-server.exe --homepath . --config .\conf\custom.ini
    ```
 
-4. **Set environment variables & start Fulcrum (`:8080`, ~80 MB RAM)** — never commit secrets to Git:
+4. **Set environment variables & start the Go backend (`:8083`, ~80 MB RAM)** — never commit secrets to Git:
    ```powershell
    $env:GOMEMLIMIT = '96MiB'; $env:GOGC = '75'
    $env:GEMINI_API_KEY = '<your-gemini-key>'
@@ -747,7 +747,7 @@ To run **zero-token Grafana Unified Alerting → Fulcrum Webhook correlation** o
    $env:GRAFANA_URL = 'http://127.0.0.1:3001'
    $env:GRAFANA_DATASOURCE_UID = 'prometheus'
 
-   & "$env:TEMP\fulcrum.exe" workbench -addr 127.0.0.1:8080 -ui-dir ui/dist -model gemini-2.5-flash
+   & "$env:TEMP\fulcrum.exe" workbench -addr 127.0.0.1:8083 -ui-dir ui/dist -model gemini-2.5-flash
    ```
 
 5. **Verify the complete Grafana path**
@@ -759,13 +759,13 @@ To run **zero-token Grafana Unified Alerting → Fulcrum Webhook correlation** o
    To inspect delivery without generating an alert, use the read-only status endpoint.
 
    ```powershell
-   (Invoke-RestMethod 'http://127.0.0.1:8080/api/webhooks/grafana/status').events |
+   (Invoke-RestMethod 'http://127.0.0.1:8083/api/webhooks/grafana/status').events |
        Select-Object -First 5 timestamp, alert_name, workload, status, action, incident_id
    ```
 
 #### Connect the live graph
 
-Stop the earlier 8080 workbench. To test just the graph, set the following two variables in the terminal where you will start the server, then rerun the **Local workbench** block above from the repository root.
+Stop the earlier 8083 backend. To test just the graph, set the following two variables in the terminal where you will start the server, then rerun the **Local workbench** block above from the repository root.
 
 ```powershell
 $env:FULCRUM_GRAPH_KUBE_CONTEXT = 'kind-fulcrum-test'
@@ -775,19 +775,19 @@ $env:FULCRUM_GRAPH_NAMESPACE = 'boutique'
 Alternatively, for model-backed investigation, supply `GEMINI_API_KEY` privately in the server process and start the [live launcher](hack/live-workbench.ps1) **instead**. Omit the URL flags for any monitoring services you did not start.
 
 ```powershell
-.\hack\live-workbench.ps1 -Context kind-fulcrum-test -Namespace boutique -PrometheusUrl http://127.0.0.1:9090 -GrafanaUrl http://127.0.0.1:3001 -Address 127.0.0.1:8080
+.\hack\live-workbench.ps1 -Context kind-fulcrum-test -Namespace boutique -PrometheusUrl http://127.0.0.1:9090 -GrafanaUrl http://127.0.0.1:3001 -Address 127.0.0.1:8083
 ```
 
 In a second terminal verify the data path.
 
 ```powershell
-$view = Invoke-RestMethod http://127.0.0.1:8080/api/graph/cluster
+$view = Invoke-RestMethod http://127.0.0.1:8083/api/graph/cluster
 $view.graph.nodes | Select-Object -First 5
 $view.snapshot.health | ConvertTo-Json -Depth 4
 kubectl --context kind-fulcrum-test -n boutique get deployments
 ```
 
-Open [Service Graph → Live cluster](http://127.0.0.1:8080/?workspace=graph&view=cluster). Compare names, ready counts and collection times. Select payment and trace callers back through checkout to the frontend. Dependency edges indicate possible impact. Confirm actual customer impact with HTTP requests, logs and metrics. A deployment may be healthy while a particular request fails.
+Open [Service Graph → Live cluster](http://127.0.0.1:8080/?workspace=graph&view=cluster) in the Clerk-protected UI. Compare names, ready counts and collection times. Select payment and trace callers back through checkout to the frontend. Dependency edges indicate possible impact. Confirm actual customer impact with HTTP requests, logs and metrics. A deployment may be healthy while a particular request fails.
 
 #### Optional controlled failure with Chaos Mesh
 

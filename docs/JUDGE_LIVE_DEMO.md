@@ -18,7 +18,7 @@ kubectl --context kind-fulcrum-test -n boutique get pods -l app=currencyservice
 kubectl --context kind-fulcrum-test -n boutique get podchaos
 curl.exe -sS -o NUL -w "8081 HTTP %{http_code}\n" http://127.0.0.1:8081/
 curl.exe -sS -o NUL -w "8082 HTTP %{http_code}\n" http://127.0.0.1:8082/
-$api = 'http://127.0.0.1:8080/api'
+$api = 'http://127.0.0.1:8083/api'
 $before = Invoke-RestMethod "$api/webhooks/grafana/status"
 $before | Select-Object received, opened, correlated, resolved
 ```
