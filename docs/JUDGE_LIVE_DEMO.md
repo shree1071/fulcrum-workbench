@@ -1,0 +1,130 @@
+# Showing judges how Fulcrum finds a storefront outage
+
+**Opening line**
+
+> A shopper opens the store and gets an error. The frontend still answers requests, so restarting it would be a guess. I’ll break one of its dependencies, then show you how we find the failing service, connect the alert to an investigation and prove the shop works again.
+
+Use the local Kubernetes lab for the live demo. Allow several minutes for the full run. If you have one minute, start the experiment before speaking and use the [short script](#one-minute-version). Keep a second terminal ready for recovery.
+
+## 1. Start with a working store
+
+Open [Online Boutique](http://127.0.0.1:8081/), [Grafana alert rules](http://127.0.0.1:3001/alerting/list) and [Fulcrum Incidents](http://127.0.0.1:8080/?workspace=investigations). Use PowerShell from the repository root. The [lab setup](../README.md#kubernetes-on-docker-desktop) covers the cluster, monitoring and Workbench.
+
+Use a dedicated `kind-fulcrum-test` lab. Recovery clears **all PodChaos, NetworkChaos, StressChaos, HTTPChaos and DNSChaos experiments in `boutique`** and restarts `currencyservice`. Keep other experiments out of this run.
+
+```powershell
+kubectl --context kind-fulcrum-test -n boutique get deployment frontend currencyservice
+kubectl --context kind-fulcrum-test -n boutique get pods -l app=currencyservice
+kubectl --context kind-fulcrum-test -n boutique get podchaos
+curl.exe -sS -o NUL -w "8081 HTTP %{http_code}\n" http://127.0.0.1:8081/
+curl.exe -sS -o NUL -w "8082 HTTP %{http_code}\n" http://127.0.0.1:8082/
+$api = 'http://127.0.0.1:8080/api'
+$before = Invoke-RestMethod "$api/webhooks/grafana/status"
+$before | Select-Object received, opened, correlated, resolved
+```
+
+Show the working catalogue, ready replicas, the currency pod name and two HTTP 200 responses. Both ports forward to the **same frontend**. If neither forward is running, leave this command open in another terminal. If one is already running, forward only the missing port.
+
+```powershell
+kubectl --context kind-fulcrum-test -n boutique port-forward --address 127.0.0.1 svc/frontend 8081:80 8082:80
+```
+
+## 2. Break the dependency
+
+```powershell
+.\hack\demo-real-attack.ps1 attack
+```
+
+> The storefront asks currencyservice which currencies it can display. I’m using Chaos Mesh to make every matching currency pod unavailable for up to five minutes. The frontend can still accept the HTTP request, but it can’t finish building the page.
+
+Show the [experiment manifest](../deploy/online-boutique-chaos/chaos-mesh/experiments/07-currency-pod-failure.yaml). Its action is `pod-failure`, its scope is `boutique` with `app=currencyservice`, and `mode: all` selects every match. The deployment’s desired replica count stays in place. Adding another matching replica during this experiment would expose it to the same fault.
+
+Refresh the store. In our rehearsal the failure took roughly 15–20 seconds to appear. The alert can arrive later. In the second terminal run these checks while the fault is active.
+
+```powershell
+kubectl --context kind-fulcrum-test -n boutique describe podchaos online-boutique-currency-pod-failure
+kubectl --context kind-fulcrum-test -n boutique get pods -l app=currencyservice
+kubectl --context kind-fulcrum-test -n boutique get deployment frontend currencyservice
+kubectl --context kind-fulcrum-test -n boutique logs deployment/frontend --since=3m --tail=80 | Select-String 'currenc|Unavailable|deadline'
+```
+
+| Show the judge | What that establishes |
+| --- | --- |
+| PodChaos conditions and events, ideally `AllInjected=True` | The controller applied the experiment. Creation alone only shows Kubernetes accepted it. |
+| Currency pod `READY 0/1` or unavailable deployment replicas | A pod can still say `Running` while it has no ready container to serve requests. Compare with the baseline. |
+| HTTP 500 and the page or frontend log mentioning currencies | The shopper sees the failure. A 500 alone does not identify the dependency. A connection failure points to a different problem. |
+| Frontend readiness and the service graph | The frontend can remain ready while a downstream call fails. Treat graph neighbors as possible impact until you exercise those paths. |
+
+## 3. Follow the alert into Fulcrum
+
+> Prometheus collects Kubernetes metrics. Grafana evaluates the rules and sends a webhook. Fulcrum decides whether to open an investigation or attach the signal to a related one. We can inspect that decision before we read the AI’s diagnosis.
+
+1. In Grafana, look for `BoutiquePodRestarts` on the current pod or `BoutiqueDeploymentUnavailable` on `currencyservice`. The former looks at a five-minute restart window. The latter checks unavailable replicas. Scraping, rule evaluation and notification grouping add delay.
+2. In **Incidents → Monitors**, show the Grafana webhook counters. The [demo script](../hack/demo-real-attack.ps1) compares events with its starting snapshot and checks for a fresh matching `firing` event and a listed incident ID. It reads the Workbench APIs and never posts an incident or a sample webhook.
+3. Read the source workload, timestamp, fingerprint, action and ID printed by the script. `opened` means a new investigation. `correlated` means Fulcrum attached the signal to an existing record and skipped a duplicate model call. The list count can stay flat.
+4. In **Incidents**, clear any search and open the matching workload and alert. Compare the raw event with the incident using the ID below. Run this in the first terminal after `attack` returns.
+
+```powershell
+$after = Invoke-RestMethod "$api/webhooks/grafana/status"
+$after.events | Where-Object { $_.namespace -eq 'boutique' -and $_.workload -like 'currencyservice*' } |
+    Select-Object -First 8 timestamp, status, alert_name, workload, action, incident_id, fingerprint |
+    Format-List
+$id = Read-Host 'Paste the incident ID printed by attack'
+$case = (Invoke-RestMethod "$api/incidents").incidents | Where-Object { $_.id -eq $id }
+$case | Select-Object id, started_at, workload, alert_name, status, verdict, mode
+$case.root_causes | Select-Object summary, evidence, grounding | Format-List
+```
+
+The event timestamp can be newer than the investigation. A repeat notification can also be fresh. Confirm the pod, timing and Kubernetes events for this experiment before attributing a cause. A prior report may describe an earlier fault.
+
+**Ask Lory**
+
+> Which dependency explains the storefront 500s? Show the Kubernetes event, pod readiness and frontend error with timestamps. Separate what you observed from what you inferred. What should I check after recovery?
+
+Check the raw evidence behind the answer. An untraced citation or a confidence score needs independent confirmation. If evidence is missing, say which observation is missing. The [webhook handler](../internal/uiapi/grafana_webhook.go) makes the routing decision. The model helps interpret evidence after detection.
+
+## 4. Restore the store and prove recovery
+
+Run recovery after the demo even if the alert wait times out. The default 90-second wait starts after the storefront checks. A timeout can leave the experiment active.
+
+```powershell
+.\hack\demo-real-attack.ps1 recover
+kubectl --context kind-fulcrum-test -n boutique get podchaos
+kubectl --context kind-fulcrum-test -n boutique get deployment currencyservice
+kubectl --context kind-fulcrum-test -n boutique get pods -l app=currencyservice
+```
+
+> I’ve removed the fault and restarted currencyservice. The rollout has finished, the service has ready replicas again, and both requests return 200. Let’s reload the catalogue so you can see what the shopper sees.
+
+Show that the named experiment is gone. Refresh the same store page and confirm it renders products. A successful homepage check covers that route only. Show Grafana’s `resolved` event separately when it arrives. Restart alerts may remain active until the lookback window passes. A `completed` investigation can coexist with a broken storefront.
+
+This is operator-initiated recovery. It demonstrates restoration of service. A permanent resilience change, GitHub review and deployment are a separate workflow. If asked about prevention, propose testing a fallback for currency lookup and measuring the result under the same failure.
+
+## What happened in rehearsal
+
+In the December 28, 2026 lab run, both storefront URLs returned 500. At 10:31:04 UTC, `BoutiquePodRestarts` on `currencyservice-f4c8bc766-j9fxr` opened `inc-5bec7bfbf764`. At 10:31:20 UTC, `BoutiqueDeploymentUnavailable` was correlated to `inc-87c7f6b3d720`. The deployment alert resolved at 10:33:50 UTC. Both URLs returned 200 after recovery.
+
+The report identified PodChaos, but its automatic evidence check traced **0 of 2** cited items. Use Kubernetes events and HTTP results to corroborate the claim. These historical IDs illustrate the two routing outcomes. Use the current run’s IDs on stage.
+
+## If something goes wrong
+
+| Observation | Next step |
+| --- | --- |
+| HTTP 000 or no response before the run | Fix the port-forward and verify both URLs return 200. No HTTP response is different from a server returning 500. |
+| Experiment created, store still healthy | Check `describe podchaos` for selector matches and injection errors. Confirm both forwards target the lab frontend. |
+| HTTP 500, no new incident row | Check Grafana rule state and recent events. Follow `correlated` to its incident. If no event arrived, inspect the contact point, notification policy and webhook URL. Recover the store before debugging further. |
+| Only an older pod appears | Compare the name with the baseline. Allow old restart metrics to age out before repeating. Avoid mixing a manual trigger or a scale-to-zero exercise with this run. |
+| Recovery stalls | Check rollout status, pod events and port-forwards. If the earlier scale exercise left zero desired replicas, restore the recorded replica count. Restarting a scaled-down deployment alone will not add replicas. |
+
+## One-minute version
+
+| Time | Show | Say |
+| --- | --- | --- |
+| 0–15 s | Failed store and currency pod | “The store normally loads. I made its currency dependency unavailable. You can see the pod lost readiness and the shopper now gets a 500.” |
+| 15–30 s | Grafana and Monitors | “The monitoring rule fired. This timestamp and incident ID show where the alert went, even when Fulcrum grouped it with an existing investigation.” |
+| 30–45 s | Incident and raw events | “Lory suggests a cause. I check the named experiment, affected pod and frontend error before accepting it.” |
+| 45–60 s | Recovery terminal | “I’m clearing the fault. Our success criteria are ready replicas, HTTP 200 on both forwards and a working catalogue.” |
+
+If the rollout is still running, say recovery is pending. Show the completed checks when they arrive. For a strict cutoff, label the [rehearsal results](#what-happened-in-rehearsal) as historical.
+
+[Architecture and judge Q&A](JUDGE_DEMO_GUIDE.md) · [Separate scale and Compose exercises](DEMO_COMMANDS.md) · [Back to Fulcrum](../README.md)

@@ -1,15 +1,17 @@
 # Fulcrum AI SRE — Complete Judge Demo & Architecture Guide
 
-> **One-line pitch:** *Prometheus and Grafana handle 24/7 rule-based detection at zero LLM cost; Fulcrum correlates alert storms on a live service graph, wakes Gemini only to diagnose with real Kubernetes/Grafana evidence, opens real Kubernetes PRs under `app/fulcrum-sre`, learns every merged fix into its Instant Recall KB, and auto-recovers the live site when the PR merges.*
+**Presenting today?** Start with the [live judge script](JUDGE_LIVE_DEMO.md) for the spoken walkthrough, two PowerShell commands and proof at each step.
+
+> Fulcrum connects a shopper’s failed request to the Kubernetes workload behind it. Grafana fires the alert, Fulcrum groups related signals, and Lory helps the operator check the cause against live evidence.
 
 ---
 
 ## 1. Where the Demo Site Runs (Kubernetes vs Docker)
 
 - **The demo site is Google Online Boutique running on Kubernetes** (`kind-fulcrum-test` cluster, namespace **`boutique`**), hosted inside Docker Desktop's single-node kind container.
-- The legacy local Docker Compose `demo-ecommerce` stack was **removed** — all live metrics, alerts, logs, pod failures, and PR fixes target the real Kubernetes `boutique` microservices.
+- The [Docker Compose exercise](DEMO_COMMANDS.md) uses a separate checkout service. Keep the live judge demo on the Kubernetes `boutique` workloads.
 - **Separate application repository:** [`shree1071/online-boutique-chaos`](https://github.com/shree1071/online-boutique-chaos) (`main`) holds the full Online Boutique codebase (`src/`, `kubernetes-manifests/`, `helm-chart/`, `kustomize/`, `istio-manifests/`, `terraform/`).
-- **Workbench repository:** [`shree1071/fulcrum-workbench`](https://github.com/shree1071/fulcrum-workbench) (`main`, latest commit `deb3dd7`).
+- **Workbench repository:** [`shree1071/fulcrum-workbench`](https://github.com/shree1071/fulcrum-workbench) (`main`).
 
 ### Live Service Footprint (Optimized for 8 GB Laptop)
 | Service | Address | Footprint | Role |
@@ -52,69 +54,36 @@
 
 ---
 
-## 3. 60-Second Live Demo Script for Judges
+## 3. What to show on stage
 
-### Before you start (optional quick checks)
-- Ensure port-forward is up if you want the storefront open in Chrome:
-  ```powershell
-  kubectl --context kind-fulcrum-test -n boutique port-forward --address 127.0.0.1 svc/frontend 8081:80
-  ```
-- Open these tabs side-by-side:
-  1. `http://127.0.0.1:8080` (Fulcrum Workbench)
-  2. `http://127.0.0.1:8081` (Online Boutique Storefront)
-  3. `http://127.0.0.1:3001/alerting/list` (Grafana Alerting — 5 rules)
-  4. Slack channel `C0CRJ6MEQ8K`
-  5. `https://github.com/shree1071/online-boutique-chaos/pulls`
+Follow the [full walkthrough](JUDGE_LIVE_DEMO.md) or [one-minute version](JUDGE_LIVE_DEMO.md#one-minute-version). The short version assumes the outage is already visible. A complete run includes alert delivery and rollout time.
 
-### Step-by-Step Flow (60 seconds)
-1. **0:00–0:10 · Show the real outage (`:8081` + Service Graph):**
-   - Show **`127.0.0.1:8081`** returning **`HTTP 500: could not retrieve currencies`**.
-   - Switch to **Fulcrum → Service Graph**: point to **`currency`** glowing **red (`ORIGIN`, `100%` errors, `SPOF`)** with live blast radius flowing to `checkout`, `catalog`, and `frontend` (**`Impact Radius`** pill in the header).
-   - *Say:* *"This isn't a mock — our Service Graph reads live Prometheus replica readiness and storefront HTTP probes directly, and flags shared single points of failure."*
-2. **0:10–0:20 · Show Zero-Token Detection & Correlation (`:3001/alerting/list` + Monitors):**
-   - Show Grafana's **5 live alert rules** pointing to `fulcrum-webhook`.
-   - Switch to **Incidents → Monitors**: show **`PROVEN` / `SILENT`** badges and the live **Grafana Alert Webhook & Correlator** counters (`Received`, `Correlated`, `LLM calls saved`).
-   - *Say:* *"We don't burn LLM tokens polling. Prometheus & Grafana evaluate deterministically 24/7; our weighted topology/time/similarity correlator merges alert storms into one incident before Gemini ever wakes up."*
-3. **0:20–0:30 · Open the Incident Report (`Incidents` badge `1`):**
-   - Click the active `boutique/currencyservice` incident.
-   - Show the **Incident Report & Postmortem** opening immediately: KPI strip, 5-stage Timeline rail, Root Cause (`95%` confidence — readiness probe timeout on port 7000), Evidence Highlights, **Dependency & Blast-Radius Graph**, and Export PDF / Copy Markdown.
-   - *Say:* *"The incident stays active with a notification badge until the live outage is actually fixed. Clicking it gives on-call the full postmortem and dependency graph immediately."*
-4. **0:30–0:45 · Investigate in Lory (`Lory` tab):**
-   - Ask: **`"What is wrong in boutique right now? Show CPU and memory graphs."`**
-   - Click the green Claude-like **`Thought for Xs · N tools ›`** pill to expand the tool trace.
-   - Show the **2-column live Grafana/Prometheus charts** (with exact `viewPanel` deep-links) and the **`Live Evidence Logs`** card below them.
-5. **0:45–1:00 · Fix via GitHub App PR + Auto-Recovery + Learning Loop:**
-   - Tell Lory: **`"open a pr and merge it"`** (or open PR #8 directly: [`pull/8`](https://github.com/shree1071/online-boutique-chaos/pull/8)).
-   - Point out:
-     - Authored by **`app/fulcrum-sre`** (GitHub App bot, NOT your personal account).
-     - Real Kubernetes fix in `kubernetes-manifests/currencyservice.yaml` (`replicas: 2` HA + hardened gRPC `readinessProbe` / `livenessProbe` timeouts & thresholds) + config regression guard.
-     - On merge (in Lory **or** directly on GitHub.com via `StartPRMergeWatcher`): Fulcrum deletes the active outage, waits for **`127.0.0.1:8081` HTTP 200 OK**, posts the resolution to **Slack**, flips **Service Graph green**, and adds the merged PR into **Learning Loop** (`kb_entries` increments live!).
+| Judge’s question | Where to look |
+| --- | --- |
+| What broke? | Compare the working catalogue with the 500, then show the currency pod and frontend logs. |
+| How did Fulcrum find it? | Match the Grafana firing event to its `incident_id` in Incidents. A correlated alert can reuse a record. |
+| What did the AI contribute? | Show the proposed explanation and verify the cited events against the cluster. |
+| Is it fixed? | Check the rollout, both HTTP responses and the reloaded catalogue. Allow time for the resolved webhook. |
 
----
+## 4. Fault injection and recovery
 
-## 4. Fault Injection & Recovery Commands (for Live Demos)
+Use PowerShell from the repository root on the dedicated `kind-fulcrum-test` lab. Both `8081` and `8082` must forward to `svc/frontend:80`. Recovery clears all experiments of the five supported Chaos Mesh kinds in `boutique` and restarts `currencyservice`.
 
-### Trigger real HTTP 500 outage (`currencyservice` pod failure)
+For just the lower-level Kubernetes and port 8081 checks, run `.\deploy\online-boutique-chaos\chaos-mesh\inject.ps1 attack` and then `.\deploy\online-boutique-chaos\chaos-mesh\inject.ps1 recover`. For the presentation, use the wrapper below.
+
+### Full attack-to-incident demo
+
 ```powershell
-kubectl --context kind-fulcrum-test apply -f "D:\codered\fulcrum\deploy\online-boutique-chaos\chaos-mesh\experiments\07-currency-pod-failure.yaml"
+# Run first and inspect the alert and incident.
+.\hack\demo-real-attack.ps1 attack
 ```
 
-### Manual recovery (if needed outside PR merge)
 ```powershell
-kubectl --context kind-fulcrum-test delete -f "D:\codered\fulcrum\deploy\online-boutique-chaos\chaos-mesh\experiments\07-currency-pod-failure.yaml"
+# Run after showing the evidence, including if the alert wait timed out.
+.\hack\demo-real-attack.ps1 recover
 ```
 
-### Test Grafana Webhook Correlation (zero LLM call)
-```powershell
-curl -X POST http://127.0.0.1:8080/api/webhooks/grafana `
-  -H "Content-Type: application/json" `
-  -d '{"status":"firing","alerts":[{"status":"firing","labels":{"alertname":"BoutiqueDeploymentUnavailable","namespace":"boutique","deployment":"checkoutservice","severity":"critical"}}]}'
-```
-
-### Restart Online Boutique Port-Forward (`:8081`)
-```powershell
-kubectl --context kind-fulcrum-test -n boutique port-forward --address 127.0.0.1 svc/frontend 8081:80
-```
+The wrapper waits up to 90 seconds for a matching firing event after the storefront fails. [Troubleshoot a missing incident](JUDGE_LIVE_DEMO.md#if-something-goes-wrong) using the real webhook history. The [additional demo commands](DEMO_COMMANDS.md) cover separate scale, Compose and manual trigger exercises.
 
 ---
 
@@ -123,7 +92,7 @@ kubectl --context kind-fulcrum-test -n boutique port-forward --address 127.0.0.1
 - **Q: Is the site running on Docker or Kubernetes?**
   *A: Kubernetes (`kind-fulcrum-test`, namespace `boutique`), hosted inside Docker Desktop. All metrics, alerts, logs, and fix PRs target the live Kubernetes Online Boutique deployment.*
 - **Q: How do you prevent LLM hallucination and high token cost?**
-  *A: Deterministic detection via Prometheus/Grafana webhooks + weighted alert correlation (`LLM skipped` counter) + `proven`/`silent` monitor gates + in-turn tool deduplication cache + `2,400`-rune model context caps + Instant Recall from merged PRs. Every claim cites an exact `[EV-xxx]` tool output.*
+  *A: Grafana detects the failure using rules. Fulcrum can group alerts before invoking a model. Check each AI claim against the pod events, frontend logs and HTTP probes. Call out any untraced evidence.*
 - **Q: How is this different from a chatbot wrapper over logs?**
   *A: Closed-loop SRE automation: detects deterministically, correlates storms via graph topology, diagnoses with live Prometheus/Grafana/K8s tools, opens real Kubernetes PRs as a dedicated GitHub App (`app/fulcrum-sre`), auto-watches merges on GitHub.com, verifies HTTP 200 recovery, updates Slack in-thread, and learns every fix into an OKF Instant Recall catalog.*
 - **Q: Why does a merged PR show safe changes instead of breaking configs?**
