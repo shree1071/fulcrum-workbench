@@ -126,3 +126,8 @@ curl -sS -o /dev/null -w "Product HTTP %{http_code}\n" http://127.0.0.1:8081/pro
 kubectl --context kind-fulcrum-test -n boutique logs deployment/frontend --tail=15 | grep -i error
 ```
 
+**17. Confirm Fulcrum's live graph marks `currencyservice` as `down`**
+```bash
+curl -sS http://127.0.0.1:8080/api/graph/cluster | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(JSON.stringify({http:d.snapshot?.http,health:d.snapshot?.health},null,2));"
+```
+
