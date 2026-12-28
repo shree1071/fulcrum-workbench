@@ -31,3 +31,8 @@ git --version && go version && node --version && npm --version && docker version
 npm --prefix ui ci && npm --prefix ui run build
 ```
 
+**4. Build the Fulcrum Go binary**
+```bash
+go build -o /tmp/fulcrum ./cmd/fulcrum && ls -lh /tmp/fulcrum
+```
+
