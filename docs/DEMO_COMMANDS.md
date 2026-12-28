@@ -215,3 +215,8 @@ curl -sS -X POST http://127.0.0.1:8080/api/incidents/trigger \
 curl -sS http://127.0.0.1:8080/api/incidents | head -c 800 && echo ""
 ```
 
+**29. Shut down the Demo E-commerce Docker Compose stack**
+```bash
+docker compose -f demo-ecommerce/docker-compose.yml down
+```
+
