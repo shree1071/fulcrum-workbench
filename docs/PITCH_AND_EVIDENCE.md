@@ -102,3 +102,15 @@ Source: [From multi-line queries to no-code investigations](https://grafana.com/
 - **Model compatibility:** The live 14-fault benchmark was recorded on `gemini-3-flash-preview` (**14/14**) and `gemini-2.5-flash` (**13/14**). Some newer Google AI Studio keys return `404` for `gemini-2.5-flash` and recommend `gemini-3.5-flash-lite`; pass `-model gemini-3.5-flash-lite` to switch models with zero code changes.
 - **No fabricated stats:** Do **not** cite `43%` low-signal time or `38%` missed incidents as Grafana alert-fatigue stats; use the verified 2026 figures in Section 7 above.
 
+---
+
+## 9. Benchmark & Cost Snapshot
+
+| Metric | Live Fulcrum (`gemini-3-flash-preview`) | Single Raw-Log Baseline |
+| :--- | :---: | :---: |
+| Scenarios Passed | **14 / 14 (`100%`)** | `16.7%` |
+| Evidence Grounding (`Traced / Total`) | **100%** | `0%` |
+| Avg Cost / Incident (cold loop) | `~$0.003` (`16.7k` tokens) | `~$0.0007` (no tool grounding) |
+| Repeat Incident (Instant Recall) | **~80% fewer tokens** (`~3.3k` tok) | N/A |
+| Unapproved Production Mutations | **0** (fail-closed `approve` + `ThreatCheck`) | N/A |
+
