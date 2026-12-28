@@ -190,3 +190,9 @@ curl -sS -X POST http://127.0.0.1:4000/admin/fault -H "Content-Type: application
 docker stop fulcrum-redis
 ```
 
+**26. Fix: bring crashed/stopped containers back up and reset fault mode to `healthy`**
+```bash
+docker compose -f demo-ecommerce/docker-compose.yml up -d --wait && \
+  curl -sS -X POST http://127.0.0.1:4000/admin/fault -H "Content-Type: application/json" -d '{"mode":"healthy"}' && echo ""
+```
+
