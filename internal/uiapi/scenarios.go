@@ -793,7 +793,7 @@ func buildScenarioTools(f scenarioFixture, injectMissingLogs bool, svc *Service)
 		if out == "" && errTxt == "" {
 			out = "(no records returned)"
 		}
-		if svc != nil && (f.Spec.Namespace == dockerNamespace || f.Spec.Namespace == "boutique") {
+		if svc != nil && !svc.forceOffline && (f.Spec.Namespace == dockerNamespace || f.Spec.Namespace == "boutique") {
 			tools = append(tools, dockerLiveTool{
 				svc:      svc,
 				name:     name,
