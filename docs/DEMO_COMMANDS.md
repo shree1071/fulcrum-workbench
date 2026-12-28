@@ -203,3 +203,15 @@ curl -sS -w "\nCheckout HTTP %{http_code}\n" -X POST http://127.0.0.1:3000/api/c
 curl -sS http://127.0.0.1:8080/api/docker/status && echo ""
 ```
 
+---
+
+## 5. Incident Trigger & Cleanup (Commands 28–30)
+
+**28. Trigger an offline incident investigation in Fulcrum and verify it in `/api/incidents`**
+```bash
+curl -sS -X POST http://127.0.0.1:8080/api/incidents/trigger \
+  -H "Content-Type: application/json" \
+  -d '{"alert_name":"CurrencyServiceDown","namespace":"boutique","workload":"currencyservice","prompt":"Online Boutique returning HTTP 500 because currencyservice has 0 ready replicas.","force_offline":true}' && echo ""
+curl -sS http://127.0.0.1:8080/api/incidents | head -c 800 && echo ""
+```
+
