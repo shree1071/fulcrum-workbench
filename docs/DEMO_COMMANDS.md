@@ -196,3 +196,10 @@ docker compose -f demo-ecommerce/docker-compose.yml up -d --wait && \
   curl -sS -X POST http://127.0.0.1:4000/admin/fault -H "Content-Type: application/json" -d '{"mode":"healthy"}' && echo ""
 ```
 
+**27. Verify recovery across storefront, checkout, and Fulcrum**
+```bash
+curl -sS -w "\nHealth HTTP %{http_code}\n" http://127.0.0.1:3000/api/health
+curl -sS -w "\nCheckout HTTP %{http_code}\n" -X POST http://127.0.0.1:3000/api/checkout
+curl -sS http://127.0.0.1:8080/api/docker/status && echo ""
+```
+
