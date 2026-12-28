@@ -4,7 +4,7 @@
 #   $env:GEMINI_API_KEY="..."; .\hack\workbench-demo.ps1   # Live Gemini API mode
 
 param(
-    [string]$Addr = "127.0.0.1:8080",
+    [string]$Addr = "127.0.0.1:8083",
     [switch]$Offline
 )
 

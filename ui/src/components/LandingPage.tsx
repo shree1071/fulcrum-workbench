@@ -129,7 +129,7 @@ export function LandingPage({
     window.addEventListener('keydown', close);
     return () => window.removeEventListener('keydown', close);
   }, [menu]);
-  const installCmd = 'fulcrum workbench --addr 127.0.0.1:8080';
+  const installCmd = 'fulcrum workbench --addr 127.0.0.1:8083';
   const connMap = new Map(connectors.map((c) => [c.id, c]));
   const logoConnectors = connectors.filter((c) => Boolean(c.icon_path));
   const handleCopy = async () => {
