@@ -181,3 +181,12 @@ curl -sS http://127.0.0.1:8080/api/docker/status && echo ""
 curl -sS http://127.0.0.1:8080/api/telemetry | head -c 800 && echo ""
 ```
 
+**25. *(Alternative fault modes)* Inject `db_timeout` (`504`), `bad_config` (`502`), `crash` (exit `137`), or stop Redis (`503`)**
+```bash
+# Run ONE at a time:
+curl -sS -X POST http://127.0.0.1:4000/admin/fault -H "Content-Type: application/json" -d '{"mode":"db_timeout"}'
+curl -sS -X POST http://127.0.0.1:4000/admin/fault -H "Content-Type: application/json" -d '{"mode":"bad_config"}'
+curl -sS -X POST http://127.0.0.1:4000/admin/fault -H "Content-Type: application/json" -d '{"mode":"crash"}'
+docker stop fulcrum-redis
+```
+
