@@ -131,3 +131,10 @@ kubectl --context kind-fulcrum-test -n boutique logs deployment/frontend --tail=
 curl -sS http://127.0.0.1:8080/api/graph/cluster | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(JSON.stringify({http:d.snapshot?.http,health:d.snapshot?.health},null,2));"
 ```
 
+**18. *(Alternative — self-healing pod kill)* Record `paymentservice` UID and delete its pod**
+```bash
+kubectl --context kind-fulcrum-test -n boutique get pods -l app=paymentservice -o custom-columns='POD:.metadata.name,UID:.metadata.uid,PHASE:.status.phase'
+kubectl --context kind-fulcrum-test -n boutique delete pod -l app=paymentservice
+kubectl --context kind-fulcrum-test -n boutique get pods -l app=paymentservice -o custom-columns='POD:.metadata.name,UID:.metadata.uid,PHASE:.status.phase'
+```
+
