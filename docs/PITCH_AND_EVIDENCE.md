@@ -69,3 +69,17 @@ Under 2 AM pressure, most developers and generalist on-call engineers are not fl
 
 Every executed query stays visible in **View Trace** so engineers can audit the exact panel, labels, and time range rather than trusting a black box.
 
+---
+
+## 7. Verified Primary-Source Evidence
+
+### Grafana Labs — 4th Annual Observability Survey (2026, `n = 1,363`)
+
+Source: <https://grafana.com/observability-survey/2026/>
+
+| Metric | Verified Finding | Relevance to Fulcrum |
+| :--- | :--- | :--- |
+| **30%** | Alert fatigue is the **biggest obstacle to faster incident response** (most common response by a wide margin) | Opening problem motivation |
+| **38%** | **Complexity and overhead** is the #1 overall observability concern | Motivates single-binary Go runtime + unified triage |
+| **77% / 15%** | 77% see value in autonomous AI action, **but 15% don’t trust AI to do it yet** | Motivates human-only approval gate + `EV-001` citations |
+
