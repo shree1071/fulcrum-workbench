@@ -96,3 +96,13 @@ curl -sS -o /dev/null -w "Demo Storefront (3000): HTTP %{http_code}\n" http://12
 docker exec fulcrum-redis redis-cli ping
 ```
 
+**13. Verify Fulcrum's live Kubernetes Service Graph shows all 12 services `up`**
+```bash
+curl -sS http://127.0.0.1:8080/api/graph/cluster | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(JSON.stringify({nodes:(d.graph?.nodes||[]).length,edges:(d.graph?.edges||[]).length,http:d.snapshot?.http,health:d.snapshot?.health},null,2));"
+```
+
+Open in browser before injecting faults:
+- Online Boutique: `http://127.0.0.1:8081/` (and product page `http://127.0.0.1:8081/product/OLJCESPC7Z`)
+- Fulcrum Live Service Graph: `http://127.0.0.1:8080/?workspace=graph&view=cluster`
+- Demo Storefront: `http://127.0.0.1:3000/`
+
