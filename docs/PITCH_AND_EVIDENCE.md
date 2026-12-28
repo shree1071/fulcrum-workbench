@@ -48,3 +48,12 @@ Verified framing, primary-source citations, presenter script (Slides 1–3), and
 | Slide 2 (Overview) | `~55 s` | Point to **30% / 15%** stats, then the **yellow highlight** on the query-language quote |
 | Slide 3 (Novelty) | `~38 s` | Close on **\$0.003/incident** and **10–100 dev teams without a dedicated SRE** |
 
+---
+
+## 5. Framing Note: Alert Fatigue vs. Multi-Signal SRE Triage
+
+Fulcrum should **not** claim to replace upstream alert-rule hygiene (tuning noisy Prometheus thresholds or converting cause-based rules to SLO burn-rate alerts). Instead, state clearly what the implementation delivers:
+
+- **Alert noise reduction (fan-out control):** coalesces cascading downstream alerts under a shared `namespace/workload` trigger key (`internal/coalesce/`) and correlates active webhook alerts (`llm_skipped=true`).
+- **Multi-signal SRE triage (core value):** eliminates manual tab-hopping across metrics, logs, pod readiness, events, network drops, runbooks, and Git diffs — returning one `EV-001`-cited hypothesis behind human approval.
+
