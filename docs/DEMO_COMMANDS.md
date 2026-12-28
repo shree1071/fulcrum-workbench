@@ -70,3 +70,8 @@ kubectl --context kind-fulcrum-test -n boutique rollout status deployment/paymen
 kubectl --context kind-fulcrum-test -n boutique get deployments
 ```
 
+**9. Port-forward Online Boutique on `127.0.0.1:8081` *(keep running in Terminal 1)***
+```bash
+kubectl --context kind-fulcrum-test -n boutique port-forward --address 127.0.0.1 svc/frontend 8081:80
+```
+
