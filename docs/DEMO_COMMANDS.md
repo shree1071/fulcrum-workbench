@@ -173,3 +173,11 @@ curl -sS -w "\nHealth HTTP %{http_code}\n" http://127.0.0.1:3000/api/health
 curl -sS -w "\nCheckout HTTP %{http_code}\n" -X POST http://127.0.0.1:3000/api/checkout
 ```
 
+**24. Inspect Checkout API logs, metrics, and Fulcrum's live Docker telemetry**
+```bash
+curl -sS http://127.0.0.1:4000/admin/logs && echo ""
+curl -sS http://127.0.0.1:4000/admin/metrics | head -c 600 && echo ""
+curl -sS http://127.0.0.1:8080/api/docker/status && echo ""
+curl -sS http://127.0.0.1:8080/api/telemetry | head -c 800 && echo ""
+```
+
