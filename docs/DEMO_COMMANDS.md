@@ -36,3 +36,8 @@ npm --prefix ui ci && npm --prefix ui run build
 go build -o /tmp/fulcrum ./cmd/fulcrum && ls -lh /tmp/fulcrum
 ```
 
+**5. Create the disposable `kind-fulcrum-test` Kubernetes cluster**
+```bash
+kind create cluster --name fulcrum-test --wait 180s && kubectl --context kind-fulcrum-test --request-timeout=15s get --raw=/readyz
+```
+
