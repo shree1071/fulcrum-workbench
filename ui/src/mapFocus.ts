@@ -1,4 +1,15 @@
-import type { ServiceEdge } from './types';
+import type { ServiceEdge, ServiceTelemetry } from './types';
+
+// Dependency reachability indicates risk until the caller's own telemetry changes.
+export function callersAtRisk(services: ServiceTelemetry[], edges: ServiceEdge[], origin: string) {
+  const atRisk = new Set<string>();
+  if (!origin) return atRisk;
+  const callers = new Set(edges.filter((edge) => edge.to === origin).map((edge) => edge.from));
+  for (const service of services) {
+    if (service.status === 'healthy' && callers.has(service.name)) atRisk.add(service.name);
+  }
+  return atRisk;
+}
 
 export function mapFocus(edges: Pick<ServiceEdge, 'from' | 'to'>[], target: string) {
   const callers = new Set([target]);

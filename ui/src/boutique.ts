@@ -16,6 +16,32 @@ const aliases = new Map(
 );
 export const serviceId = (name: string) => aliases.get(name) ?? name;
 
+export type BoutiqueSignal = {
+  phase: 'started' | 'outage' | 'recovering' | 'recovered';
+  at: number;
+  incidentId?: string;
+};
+
+// The script confirms HTTP 500 before publishing. Bridge the Workbench's 5s health
+// cache and one 2s stream tick, without inventing traffic, latency or error rates.
+export function storefrontFrame(frame: TelemetrySnapshot | null, notice?: BoutiqueSignal): TelemetrySnapshot | null {
+  if (!frame || notice?.phase !== 'outage') return frame;
+  // A later 500 can arrive before Kubernetes reports the affected deployment.
+  if (frame.http_status !== 500 && Date.parse(frame.checked_at) > notice.at + 7000) return frame;
+  return {
+    ...frame,
+    healthy: false,
+    http_status: 500,
+    fault_mode: 'currency-pod-failure',
+    services: frame.services?.map((service) => {
+      if (service.name === 'currency') return { ...service, status: 'down', is_origin: true };
+      if (service.name === 'frontend') return { ...service, status: 'down' };
+      return service;
+    }),
+    edges: frame.edges?.map((edge) => edge.to === 'currency' ? { ...edge, healthy: false } : edge),
+  };
+}
+
 // Only join the configured workspace's default branch. Other projects stay isolated.
 export function bindProject(project: { graph: Graph; label: string } | undefined, repository?: string) {
   if (
