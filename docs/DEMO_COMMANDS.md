@@ -121,3 +121,8 @@ curl -sS -o /dev/null -w "Homepage HTTP %{http_code}\n" http://127.0.0.1:8081/
 curl -sS -o /dev/null -w "Product HTTP %{http_code}\n" http://127.0.0.1:8081/product/OLJCESPC7Z
 ```
 
+**16. Inspect `frontend` logs to show the exact gRPC connection error**
+```bash
+kubectl --context kind-fulcrum-test -n boutique logs deployment/frontend --tail=15 | grep -i error
+```
+
