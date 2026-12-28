@@ -8,3 +8,9 @@ Verified framing, primary-source citations, presenter script (Slides 1–3), and
 
 > “Hi everyone — we’re **Team Fulcrum**, led by Shreeharsha, presenting **PS 02, Direction 03**: **Fulcrum**, a change-aware AI incident investigation control plane built on Google Cloud.”
 
+---
+
+## 2. Slide 2 — Opening Hook (~20 sec)
+
+> “Picture getting paged at 2 AM during a production outage. One failing service triggers cascading alerts across the stack — and in Grafana’s **2026 Observability Survey** of over 1,300 engineers, **30%** say alert fatigue is the #1 blocker to faster incident response, and **38%** cite complexity and overhead.”
+
