@@ -138,3 +138,9 @@ kubectl --context kind-fulcrum-test -n boutique delete pod -l app=paymentservice
 kubectl --context kind-fulcrum-test -n boutique get pods -l app=paymentservice -o custom-columns='POD:.metadata.name,UID:.metadata.uid,PHASE:.status.phase'
 ```
 
+**19. Fix: scale `currencyservice` back to `1` replica and wait for readiness**
+```bash
+kubectl --context kind-fulcrum-test -n boutique scale deployment/currencyservice --replicas=1 && \
+  kubectl --context kind-fulcrum-test -n boutique rollout status deployment/currencyservice --timeout=180s
+```
+
