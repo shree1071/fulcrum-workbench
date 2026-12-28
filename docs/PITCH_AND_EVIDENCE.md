@@ -57,3 +57,15 @@ Fulcrum should **not** claim to replace upstream alert-rule hygiene (tuning nois
 - **Alert noise reduction (fan-out control):** coalesces cascading downstream alerts under a shared `namespace/workload` trigger key (`internal/coalesce/`) and correlates active webhook alerts (`llm_skipped=true`).
 - **Multi-signal SRE triage (core value):** eliminates manual tab-hopping across metrics, logs, pod readiness, events, network drops, runbooks, and Git diffs — returning one `EV-001`-cited hypothesis behind human approval.
 
+---
+
+## 6. Closing the On-Call Query-Language Skills Gap
+
+Under 2 AM pressure, most developers and generalist on-call engineers are not fluent in **PromQL**, **LogQL**, or navigating unfamiliar **Grafana** panels. Fulcrum addresses this through reusable guides in `internal/uiapi/query_skills.json` (documented in [QUERY_SKILLS.md](QUERY_SKILLS.md)):
+
+- `/skill grafana` — identify the right panel, variables, and time window
+- `/skill prometheus` — apply `rate()`, aggregation, and label scoping correctly
+- `/skill loki` — scope log stream selectors before filtering (verifying the log provider first)
+
+Every executed query stays visible in **View Trace** so engineers can audit the exact panel, labels, and time range rather than trusting a black box.
+
