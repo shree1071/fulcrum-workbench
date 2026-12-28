@@ -114,3 +114,15 @@ Source: [From multi-line queries to no-code investigations](https://grafana.com/
 | Repeat Incident (Instant Recall) | **~80% fewer tokens** (`~3.3k` tok) | N/A |
 | Unapproved Production Mutations | **0** (fail-closed `approve` + `ThreatCheck`) | N/A |
 
+---
+
+## 10. Judge Q&A Quick Answers
+
+- **“How do you prevent alert fatigue at the source?”**  
+  *“Coalescing and webhook correlation stop cascading fan-out during outages; tuning noisy thresholds and SLO burn-rate rules is upstream monitoring hygiene that complements Fulcrum.”*
+- **“Why not let the AI auto-remediate?”**  
+  *“Even in Grafana’s 2026 survey, 15% of engineers don’t trust autonomous AI yet. Fulcrum keeps every mutation and PR merge behind explicit human approval, secret redaction, ThreatCheck, and a SHA-256 hash-chained audit ledger.”*
+- **“What if a new Gemini key rejects `gemini-2.5-flash`?”**  
+  *“The model is a single CLI flag (`-model gemini-3.5-flash-lite` or `FULCRUM_GEMINI_MODEL`), so switching models requires no rebuild.”*
+- **“What about PromQL/LogQL expertise?”**  
+  *“Query Skills encode scoped Grafana, Prometheus, and Loki patterns for the agent, and every executed query is exposed in View Trace for human verification.”*
