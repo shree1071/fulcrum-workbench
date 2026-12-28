@@ -35,7 +35,7 @@ import type { TelemetrySnapshot } from './types';
 import { ServiceGraph,savedGraph } from './components/ServiceGraph'
 import type { Graph } from './discover'
 import { atlasEvidence } from './atlasEvidence';
-import { api, API_BASE } from './api';
+import { api, API_BASE, normalizeIncident } from './api';
 import { CatalogAndAudit } from './components/CatalogAndAudit';
 import { ChecksPage } from './components/ChecksPage';
 import { ConnectorsAndMCP } from './components/ConnectorsAndMCP';
@@ -224,32 +224,44 @@ export function App({ initialPage = 'landing', connector = null }: { initialPage
 
   const refreshAll = useCallback(async () => {
     const seq = ++refreshSeq.current;
-    try {
-      const [st, incs, cat, conn, comp, ev, rbs, obs] = await Promise.all([
-        api.getState(),
-        api.listIncidents(),
-        api.listCatalog(),
-        api.getConnectors(),
-        api.getComposioStatus(),
-        api.getEvalReport(),
-        api.listRunbooks().catch(() => ({ runbooks: [] as RunbookEntry[] })),
-        api.getObservabilityStatus().catch(() => null),
-      ]);
-      if (seq !== refreshSeq.current) return;
-      setState(st);
-      setIncidents(incs.incidents ?? []);
-      setCatalog(cat.entries ?? []);
-      setRunbooks(rbs.runbooks ?? []);
-      if (obs) setObsStatus(obs);
-      setConnectors(conn.connectors ?? []);
-      setComposio(comp);
-      setMcpServers(conn.mcp_servers ?? []);
-      if (ev.report) setEvalReport(ev.report);
+    const results = await Promise.allSettled([
+      api.getState(),
+      api.listIncidents().then(({ incidents }) => {
+        // Render the list as soon as it arrives. A null selection keeps All incidents open.
+        if (seq === refreshSeq.current) setIncidents(incidents ?? []);
+      }),
+      api.listCatalog(),
+      api.getConnectors(),
+      api.getComposioStatus(),
+      api.getEvalReport(),
+      api.listRunbooks().catch(() => ({ runbooks: [] as RunbookEntry[] })),
+      api.getObservabilityStatus().catch(() => null),
+    ] as const);
+    if (seq !== refreshSeq.current) return;
 
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to connect to Fulcrum backend');
+    const [st, , cat, conn, comp, ev, rbs, obs] = results;
+    if (st.status === 'fulfilled') setState(st.value);
+    if (cat.status === 'fulfilled') setCatalog(cat.value.entries ?? []);
+    if (rbs.status === 'fulfilled') setRunbooks(rbs.value.runbooks ?? []);
+    if (obs.status === 'fulfilled' && obs.value) setObsStatus(obs.value);
+    if (conn.status === 'fulfilled') {
+      setConnectors(conn.value.connectors ?? []);
+      setMcpServers(conn.value.mcp_servers ?? []);
+    }
+    if (comp.status === 'fulfilled') setComposio(comp.value);
+    if (ev.status === 'fulfilled' && ev.value.report) setEvalReport(ev.value.report);
+
+    const failed = results.find((result) => result.status === 'rejected');
+    if (failed?.status === 'rejected') {
+      setErrorMsg(failed.reason instanceof Error ? failed.reason.message : 'Some dashboard data could not be refreshed');
     }
   }, []);
+
+  const rememberIncident = (incident: IncidentRecord) => {
+    const latest = normalizeIncident(incident);
+    setIncidents((current) => [latest, ...current.filter((item) => item.id !== latest.id)]);
+    setSelectedId(latest.id);
+  };
 
   useEffect(() => {
     refreshAll();
@@ -260,6 +272,7 @@ export function App({ initialPage = 'landing', connector = null }: { initialPage
     };
     es.addEventListener('open', onEvent);
     es.addEventListener('incident_started', onEvent);
+    es.addEventListener('incident_updated', onEvent);
     es.addEventListener('tool_step', onEvent);
     es.addEventListener('incident_completed', onEvent);
     es.addEventListener('incident_failed', onEvent);
@@ -304,7 +317,7 @@ export function App({ initialPage = 'landing', connector = null }: { initialPage
     setErrorMsg(null);
     try {
       const created = await api.triggerIncident(body);
-      setSelectedId(created.id);
+      rememberIncident(created);
       if(snapshot){
         setResearchId(created.id)
         setPendingResearch({id:created.id,step:snapshot,path:latestMap.current?incidentPath(created,latestMap.current):undefined})
@@ -848,7 +861,7 @@ export function App({ initialPage = 'landing', connector = null }: { initialPage
                   scenarios={state?.scenarios ?? []}
                   onTriggerScenario={(req) => handleTrigger(req).then(() => undefined)}
                   onDockerIncident={(inc) => {
-                    setSelectedId(inc.id);
+                    rememberIncident(inc);
                     setIncSubTab('list');
                     setPage('investigations');
                     void refreshAll();

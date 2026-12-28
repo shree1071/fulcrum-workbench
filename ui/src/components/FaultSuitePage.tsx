@@ -52,14 +52,18 @@ export function FaultSuitePage({ scenarios, onTriggerScenario, onDockerIncident,
     try {
       const res = await api.injectChaosFault(fault, fault !== 'recover');
       setChaosStatus(res.chaos);
-      if (res.incident && onDockerIncident) {
-        onDockerIncident(res.incident);
+      if (res.trigger_error) {
+        setDockerNote(`Fault applied, but the incident could not be started: ${res.trigger_error}`);
+      } else if (res.incident) {
+        if (onDockerIncident) {
+          onDockerIncident(res.incident);
+        } else {
+          setDockerNote(`Incident ${res.incident.id} started, but the incident view is unavailable.`);
+        }
+      } else if (fault !== 'recover') {
+        setDockerNote('Fault applied, but the server did not return an incident. Refresh and check the backend status.');
       } else {
-        setDockerNote(
-          fault === 'recover'
-            ? `Cleared all Chaos Mesh experiments in namespace ${res.chaos?.namespace || 'boutique'}`
-            : `Applied Chaos Mesh ${res.chaos?.active_kind || 'experiment'} (${fault})${res.k8s_applied ? ' · applied via kubectl' : ''}`,
-        );
+        setDockerNote(`Cleared all Chaos Mesh experiments in namespace ${res.chaos?.namespace || 'boutique'}`);
       }
       await onRefresh();
     } catch (err) {
