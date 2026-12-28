@@ -443,6 +443,107 @@ func (s *Service) handleSocketInteractive(ctx context.Context, botToken string, 
 		}); err == nil {
 			reply(fmt.Sprintf("🔕 Silenced by @%s for `%s`.", actor, win))
 		}
+
+	case "fulcrum_open_merge_pr":
+		reply(fmt.Sprintf("🛠️ @%s triggered automated fix PR & merge via *app/fulcrum-sre*…", actor))
+		s.handleSlackOpenAndMerge(ctx, botToken, ch, ts, act.Value, actor, true)
+
+	case "fulcrum_investigate_incident":
+		incID := nonEmpty(act.Value, s.incidentByThreadOrTrigger(ts, ""))
+		var incPtr *IncidentRecord
+		if r, ok := s.GetIncident(incID); ok {
+			incPtr = r
+		}
+		ans := s.AnswerSlackQuestion(ctx, "Summarize root cause, failing pods, and exact Grafana impact for this incident.", incPtr)
+		reply(fmt.Sprintf("🔎 *Lory diagnosis* (requested by @%s):\n%s", actor, ans))
+	}
+}
+
+func buildIncidentSlackBlocksWithGrafana(rec *IncidentRecord, grafBase string) []any {
+	sev := strings.ToUpper(nonEmpty(rec.Severity, "HIGH"))
+	emoji := "⚠️"
+	switch strings.ToLower(rec.Severity) {
+	case "critical":
+		emoji = "🚨"
+	case "medium":
+		emoji = "🟠"
+	case "low", "info":
+		emoji = "ℹ️"
+	}
+	wl := nonEmpty(rec.Workload, "currencyservice")
+	ns := nonEmpty(rec.Namespace, "boutique")
+	title := fmt.Sprintf("%s %s · %s/%s", emoji, nonEmpty(rec.AlertName, "Incident"), ns, wl)
+	if rec.AlertName == "BoutiqueStorefrontHTTP500" {
+		title = "🚨 Critical Incident · Online Boutique Storefront 500"
+	}
+	if len(title) > 140 {
+		title = title[:137] + "…"
+	}
+	grafBase = strings.TrimRight(strings.TrimSpace(grafBase), "/")
+	if grafBase == "" {
+		grafBase = "http://127.0.0.1:3001"
+	}
+	grafURL := grafBase + "/d/google-online-boutique/google-online-boutique-microservices"
+	wbBase := strings.TrimRight(nonEmpty(os.Getenv("FULCRUM_WORKBENCH_URL"), "http://127.0.0.1:8080"), "/")
+	wbURL := wbBase + "/?workspace=investigations&incident=" + rec.ID
+
+	impact := fmt.Sprintf("💥 *Impact:* `%s/%s` triggered `%s` — investigating live pods, events & Grafana metrics.", ns, wl, rec.AlertName)
+	if rec.AlertName == "BoutiqueStorefrontHTTP500" {
+		impact = fmt.Sprintf("💥 *Impact:* `GET http://127.0.0.1:8081/` is returning *HTTP 500* (`could not retrieve currencies` / gRPC `Unavailable`).\n🔎 *Suspected dependency:* `%s` — checking replica readiness, pod restarts & live Grafana panels.", wl)
+	}
+
+	return []any{
+		map[string]any{
+			"type": "header",
+			"text": map[string]any{"type": "plain_text", "text": title, "emoji": true},
+		},
+		map[string]any{
+			"type": "section",
+			"fields": []map[string]string{
+				{"type": "mrkdwn", "text": fmt.Sprintf("*Service:*\n`%s/%s`", ns, wl)},
+				{"type": "mrkdwn", "text": fmt.Sprintf("*Severity:*\n%s `%s`", emoji, sev)},
+				{"type": "mrkdwn", "text": fmt.Sprintf("*Incident ID:*\n`%s`", rec.ID)},
+				{"type": "mrkdwn", "text": fmt.Sprintf("*Alert:*\n`%s`", nonEmpty(rec.AlertName, "Alert"))},
+			},
+		},
+		map[string]any{
+			"type": "section",
+			"text": map[string]string{"type": "mrkdwn", "text": impact},
+		},
+		map[string]any{
+			"type": "actions",
+			"elements": []map[string]any{
+				{
+					"type":      "button",
+					"style":     "primary",
+					"action_id": "fulcrum_open_merge_pr",
+					"value":     rec.ID,
+					"text":      map[string]any{"type": "plain_text", "text": "🛠️ Open & Merge Fix PR", "emoji": true},
+				},
+				{
+					"type":      "button",
+					"action_id": "fulcrum_investigate_incident",
+					"value":     rec.ID,
+					"text":      map[string]any{"type": "plain_text", "text": "🔎 Investigate", "emoji": true},
+				},
+				{
+					"type": "button",
+					"url":  grafURL,
+					"text": map[string]any{"type": "plain_text", "text": "📈 Grafana", "emoji": true},
+				},
+				{
+					"type": "button",
+					"url":  wbURL,
+					"text": map[string]any{"type": "plain_text", "text": "🧭 Open Fulcrum", "emoji": true},
+				},
+			},
+		},
+		map[string]any{
+			"type": "context",
+			"elements": []map[string]string{
+				{"type": "mrkdwn", "text": "🤖 *Fulcrum AI SRE*  ·  📊 Prometheus + Grafana correlated  ·  💬 Reply in thread to chat with Lory"},
+			},
+		},
 	}
 }
 

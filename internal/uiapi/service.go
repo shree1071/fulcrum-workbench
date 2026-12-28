@@ -449,17 +449,35 @@ func (s *Service) TriggerInvestigation(ctx context.Context, req TriggerRequest) 
 		DiagnosisReview:    DiagnosisReview{Status: DiagnosisPending},
 	}
 
+	grafBase := strings.TrimRight(s.observabilityConfig().grafanaURL, "/")
+	if grafBase == "" {
+		grafBase = "http://127.0.0.1:3001"
+	}
 	s.mu.Lock()
 	slack, _ := notify.SplitSlack(s.liveNotifier)
 	status := "local"
 	if slack != nil {
 		status = "sending"
 	}
+	alertText := fmt.Sprintf("[%s] %s · %s/%s · %s · Investigating", rec.Severity, rec.AlertName, rec.Namespace, rec.Workload, incID)
+	if rec.AlertName == "BoutiqueStorefrontHTTP500" {
+		alertText = strings.Join([]string{
+			fmt.Sprintf("🚨 *Online Boutique Storefront HTTP 500* · `%s/%s`", rec.Namespace, nonEmpty(rec.Workload, "currencyservice")),
+			"",
+			"• *Impact:* `GET http://127.0.0.1:8081/` is returning `HTTP 500` (`could not retrieve currencies` / gRPC `Unavailable`).",
+			fmt.Sprintf("• *Suspected dependency:* `%s` — verify replica readiness, pod restarts, and frontend gRPC lookup errors.", nonEmpty(rec.Workload, "currencyservice")),
+			fmt.Sprintf("• *Incident:* `%s` · severity: `%s`", incID, strings.ToUpper(rec.Severity)),
+			fmt.Sprintf("• *Grafana Dashboard:* %s/d/google-online-boutique/google-online-boutique-microservices", grafBase),
+			"",
+			"Open *Fulcrum → Incidents* for live charts & postmortem, or reply `@fulcrum open a pr and merge it` to remediate.",
+		}, "\n")
+	}
+	alertBlocks := buildIncidentSlackBlocksWithGrafana(rec, grafBase)
 	rec.SlackCard = &SlackCardState{
 		AlertStatus:   status,
-		AlertText:     fmt.Sprintf("[%s] %s · %s/%s · %s · Investigating", rec.Severity, rec.AlertName, rec.Namespace, rec.Workload, incID),
+		AlertText:     alertText,
 		ThreadReplies: []SlackThreadReply{},
-		Payload:       map[string]any{},
+		Payload:       map[string]any{"blocks": alertBlocks},
 	}
 	s.incidents[incID] = rec
 	s.order = append([]string{incID}, s.order...)
@@ -469,7 +487,7 @@ func (s *Service) TriggerInvestigation(ctx context.Context, req TriggerRequest) 
 	go func() {
 		if slack != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-			ts, err := slack.Alert(ctx, incID, created.SlackCard.AlertText)
+			ts, err := slack.AlertWithBlocks(ctx, incID, created.SlackCard.AlertText, alertBlocks)
 			cancel()
 			s.mu.Lock()
 			card := rec.SlackCard

@@ -12,7 +12,19 @@ import (
 
 func TestThreadSync(t *testing.T) {
 	var calls atomic.Int32
+	var lookups atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/conversations.replies" {
+			if r.URL.Query().Get("channel") != "C42" || r.URL.Query().Get("ts") != "123.4" {
+				t.Error("wrong thread lookup")
+			}
+			lookups.Add(1)
+			_, _ = w.Write([]byte(`{"ok":true,"messages":[]}`))
+			return
+		}
+		if r.Method != http.MethodPost || r.URL.Path != "/chat.postMessage" {
+			t.Errorf("unexpected Slack request %s %s", r.Method, r.URL.Path)
+		}
 		var body map[string]any
 		if json.NewDecoder(r.Body).Decode(&body) != nil || body["thread_ts"] != "123.4" || body["channel"] != "C42" {
 			t.Error(body)
@@ -52,6 +64,9 @@ func TestThreadSync(t *testing.T) {
 		svc.handleSocketEvent(t.Context(), "test", "C42", json.RawMessage(`{"event":{"type":"`+kind+`","ts":"123.5","thread_ts":"123.4","channel":"C42","text":"why?","user":"U1"}}`))
 	}
 	rec, _ := svc.GetIncident("i")
+	if lookups.Load() != 1 {
+		t.Fatalf("expected one thread lookup, got %d", lookups.Load())
+	}
 	if len(rec.SlackCard.ThreadReplies) != 3 || calls.Load() != 3 {
 		t.Fatalf("replies=%+v posts=%d", rec.SlackCard.ThreadReplies, calls.Load())
 	}
