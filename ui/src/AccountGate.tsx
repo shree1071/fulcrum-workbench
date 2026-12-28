@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
-import { UserButton } from '@clerk/react';
+import { OrganizationSwitcher, UserButton } from '@clerk/react';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { FulcrumMascotIcon } from './components/FulcrumMascot';
 import { account, hasPending, receive } from './workspace';
@@ -39,6 +39,12 @@ export type AuthConfig = {
 };
 export function bindClerkDatabase(db: SupabaseClient | undefined) {
   client = db;
+}
+export function getAccountDatabase() {
+  return client;
+}
+export function hasClerkAccount() {
+  return Boolean(account?.owner.startsWith('user_'));
 }
 async function init(config: AuthConfig) {
   providers = config.providers;
@@ -100,9 +106,22 @@ export function AccountButton({ small = false }: { small?: boolean }) {
   if (!account) return null;
   if (account.owner.startsWith('user_'))
     return (
-      <div className="flex items-center justify-center gap-2 py-2 text-xs text-zinc-300">
+      <div className="flex min-w-0 flex-1 items-center justify-between gap-1 py-2 text-xs text-zinc-300">
+        {!small && <div className="min-w-0 flex-1 overflow-hidden">
+          <OrganizationSwitcher
+          hidePersonal={false}
+          afterCreateOrganizationUrl={location.pathname + location.search}
+          afterSelectOrganizationUrl={location.pathname + location.search}
+          appearance={{ elements: {
+            rootBox: { width: '100%' },
+            organizationSwitcherTrigger: { width: '100%', minWidth: 0, padding: '4px' },
+            organizationPreview: { minWidth: 0 },
+            organizationPreviewTextContainer: { minWidth: 0 },
+            organizationPreviewMainIdentifier: { display: 'block', whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden', fontSize: '12px' },
+          } }}
+          />
+        </div>}
         <UserButton />
-        {!small && <span>My account</span>}
       </div>
     );
   const label = account.owner.startsWith('demo:') ? 'Demo' : account.operator ? 'Operator' : 'Sandbox';
@@ -144,7 +163,7 @@ export function AccountGate({ children }: { children: ReactNode }) {
   return (
     <>
       {config?.clerkKey ? (
-        <Suspense fallback="Opening workspace…">
+        <Suspense fallback={null}>
           <ClerkGate config={config}>{children}</ClerkGate>
         </Suspense>
       ) : config ? (

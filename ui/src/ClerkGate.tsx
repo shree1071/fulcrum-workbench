@@ -1,7 +1,8 @@
 import { ClerkProvider, SignIn, useAuth } from '@clerk/react';
 import { createClient } from '@supabase/supabase-js';
 import { useEffect, useState, type ReactNode } from 'react';
-import { account, receive } from './workspace';
+import { account, receive, type Account } from './workspace';
+import { canResume } from './session';
 import { bindClerkDatabase, post, refresh, type AuthConfig } from './AccountGate';
 import { FulcrumMascotIcon } from './components/FulcrumMascot';
 
@@ -9,6 +10,7 @@ type Props = { config: AuthConfig; children: ReactNode };
 
 export default function ClerkGate({ config, children }: Props) {
   const [demo, setDemo] = useState<boolean>();
+  const [initial, setInitial] = useState<Account>();
   const [error, setError] = useState('');
   useEffect(() => {
     let active = true;
@@ -23,6 +25,7 @@ export default function ClerkGate({ config, children }: Props) {
         if (!active) return;
         const isDemo = data.owner.startsWith('demo:');
         if (isDemo) receive(data);
+        else setInitial(data);
         setDemo(isDemo);
       })
       .catch(() => setError('Could not open your local workspace.'));
@@ -35,12 +38,12 @@ export default function ClerkGate({ config, children }: Props) {
     const timer = setInterval(() => void refresh().catch(() => {}), 10000);
     return () => clearInterval(timer);
   }, [demo]);
-  if (demo === undefined) return <p className="p-6">{error || 'Opening workspace…'}</p>;
+  if (demo === undefined) return error ? <p className="p-6">{error}</p> : null;
   if (demo) return <>{children}</>;
   return (
     <ClerkProvider
       publishableKey={config.clerkKey}
-      afterSignOutUrl="/"
+      afterSignOutUrl="/?workspace=sign-out"
       appearance={{
         variables: {
           colorBackground: '#1b1b1d',
@@ -60,20 +63,29 @@ export default function ClerkGate({ config, children }: Props) {
         },
       }}
     >
-      <Session config={config}>{children}</Session>
+      <Session config={config} initial={initial}>{children}</Session>
     </ClerkProvider>
   );
 }
 
-function Session({ config, children }: Props) {
+function Session({ config, children, initial }: Props & { initial?: Account }) {
   const { isLoaded, isSignedIn, userId, getToken, sessionId, signOut } = useAuth();
+  const signingOut = new URLSearchParams(location.search).get('workspace') === 'sign-out';
   const [ready, setReady] = useState('');
   const [error, setError] = useState('');
   useEffect(() => {
     if (!isLoaded) return;
     if (!isSignedIn) {
-      if (account) void post('logout').finally(() => location.replace('/'));
-      else void post('logout');
+      // Clerk can navigate before the old page has finished clearing its gateway cookie.
+      // Finish revocation here before the landing page reads /account/status.
+      if (account || signingOut) {
+        void fetch('/account/logout', { method: 'POST', keepalive: true })
+          .then((r) => {
+            if (!r.ok && r.status !== 401) throw Error();
+            location.replace('/');
+          })
+          .catch(() => setError('Could not finish signing out. Reload to retry.'));
+      } else void post('logout');
       return;
     }
     let active = true;
@@ -83,11 +95,16 @@ function Session({ config, children }: Props) {
     let db: ReturnType<typeof createClient> | undefined;
     async function renew() {
       try {
-        const token = await getToken({ skipCache: true });
-        if (!active) return;
-        if (!token || !(await post('login', token)).ok) throw Error();
-        if (!active) return;
-        if (!(await refresh()) || account?.owner !== userId) throw Error();
+        let token: string | null = null;
+        if (!initialized && !account && !signingOut && canResume(initial, userId)) {
+          receive(initial);
+        } else {
+          token = await getToken({ skipCache: true });
+          if (!active) return;
+          if (!token || !(await post('login', token)).ok) throw Error();
+          if (!active) return;
+          if (!(await refresh()) || account?.owner !== userId) throw Error();
+        }
         if (!initialized) {
           if (!active) return;
           if (config.key) {
@@ -113,9 +130,9 @@ function Session({ config, children }: Props) {
             if (active) void refresh().catch(() => {});
           }, 10000);
           initialized = true;
-          setReady(userId!);
         }
-        if (db && config.realtime) void db.realtime.setAuth(token).catch(() => {});
+        setReady(userId!);
+        if (token && db && config.realtime) void db.realtime.setAuth(token).catch(() => {});
         setError('');
       } catch {
         if (!active) return;
@@ -124,7 +141,9 @@ function Session({ config, children }: Props) {
           setError('Unable to verify this session. Retrying…');
         }
       }
-      if (active) timer = window.setTimeout(renew, initialized ? 25000 : 5000);
+      const remaining = Date.parse(account?.expires ?? '') - Date.now();
+      const delay = initialized && remaining > 10000 ? Math.min(25000, remaining - 10000) : 5000;
+      if (active) timer = window.setTimeout(renew, delay);
     }
     void renew();
     return () => {
@@ -134,8 +153,16 @@ function Session({ config, children }: Props) {
       void db?.removeAllChannels();
       bindClerkDatabase(undefined);
     };
-  }, [isLoaded, isSignedIn, userId, sessionId, config, getToken]);
-  if (isSignedIn && ready === userId && account?.owner === userId) return <>{children}</>;
+  }, [isLoaded, isSignedIn, userId, sessionId, config, getToken, signingOut, initial]);
+  if (signingOut && !isSignedIn) return <p className="p-6" role="status">{error || 'Signing out…'}</p>;
+  if (isLoaded && isSignedIn && ready === userId && account?.owner === userId) return <>{children}</>;
+  if (!error && (!isLoaded || isSignedIn)) {
+    return (
+      <main className="grid min-h-dvh place-items-center bg-[#101011]" role="status" aria-label="Opening workspace">
+        <span className="h-5 w-5 animate-spin rounded-full border-2 border-zinc-700 border-t-indigo-300" />
+      </main>
+    );
+  }
   async function demo() {
     if ((await post('demo')).ok) location.reload();
     else setError('Demo unavailable. Please try again.');
@@ -149,14 +176,12 @@ function Session({ config, children }: Props) {
         <div className="mb-6 flex items-center justify-center gap-3 text-2xl font-semibold tracking-tight">
           <FulcrumMascotIcon size={36} trackMouse /> Fulcrum
         </div>
-        {isLoaded && !isSignedIn ? (
+        {isLoaded && !isSignedIn && (
           <SignIn
             routing="hash"
             fallbackRedirectUrl={'/' + location.search}
             signUpFallbackRedirectUrl={'/' + location.search}
           />
-        ) : (
-          <p className="text-sm text-zinc-300">{isSignedIn ? 'Verifying session…' : 'Loading sign-in…'}</p>
         )}
         {!isSignedIn ? (
           <div className="mt-6 text-center">
