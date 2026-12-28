@@ -48,3 +48,17 @@ kubectl --context kind-fulcrum-test -n boutique apply --dry-run=server -f ../onl
 kubectl --context kind-fulcrum-test -n boutique apply -f ../online-boutique-chaos/release/kubernetes-manifests.yaml
 ```
 
+---
+
+## 2. Start Services & Show Healthy Websites (Commands 7–13)
+
+**7. *(Apple Silicon only)* Patch memory/CPU/probe headroom for `amd64`-emulated Online Boutique pods**
+
+Skip on `amd64` hosts. On Apple Silicon (`arm64`), Online Boutique `v0.10.7` images run under emulation, so default `128Mi` limits and `1s` gRPC probes can trigger `OOMKilled` / restarts:
+```bash
+for d in adservice cartservice currencyservice emailservice paymentservice recommendationservice; do
+  MEM="512Mi"; [ "$d" = "adservice" ] || [ "$d" = "recommendationservice" ] && MEM="640Mi"
+  kubectl --context kind-fulcrum-test -n boutique patch deploy "$d" --type='strategic' -p "{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"server\",\"resources\":{\"limits\":{\"cpu\":\"1000m\",\"memory\":\"$MEM\"},\"requests\":{\"cpu\":\"100m\",\"memory\":\"128Mi\"}},\"livenessProbe\":{\"initialDelaySeconds\":30,\"periodSeconds\":10,\"timeoutSeconds\":5,\"failureThreshold\":6},\"readinessProbe\":{\"initialDelaySeconds\":15,\"periodSeconds\":10,\"timeoutSeconds\":5,\"failureThreshold\":6}}]}}}}"
+done
+```
+
