@@ -145,6 +145,39 @@ function buildPostmortemMarkdown(inc: IncidentRecord): string {
   return lines.join('\n');
 }
 
+export function postmortemPdfSpec(incident: IncidentRecord) {
+  const findings = incident.root_causes.flatMap((cause) => [
+    cause.summary,
+    ...(cause.change_ref ? ['Change reference: ' + cause.change_ref] : []),
+    ...cause.evidence.map((item) => '- ' + item),
+    ...(cause.provenance ?? []).map((source) => source.label + ' | ' + source.url),
+  ]);
+  const steps = incident.steps.map((step, index) => {
+    const metric = parseMetricSnapshot(step.output);
+    const detail = metric ? [metric.title, metric.summary, metric.query, metric.grafana_url].filter(Boolean).join(' | ')
+      : (step.error || step.output || '').split('\n')[0].slice(0, 180);
+    return [index + 1 + '. ' + step.tool, step.evidence_id, step.duration_ms + ' ms', detail].filter(Boolean).join(' | ');
+  });
+  return {
+    filename: `postmortem-${incident.id}.pdf`,
+    title: `Incident Postmortem: ${incident.title || incident.alert_name}`,
+    subtitle: `${incident.namespace}/${incident.workload} | Severity: ${incident.severity || 'unknown'} | ${(incident.mode || 'unknown mode').replace(/_/g, ' ')}`,
+    meta: [
+      `Incident ID: ${incident.id}`,
+        `Investigation: ${incident.status} | Verified: ${incident.verified ? 'yes' : 'no'} | Model confidence: ${Math.round(incident.confidence * 100)}%`,
+      `Started: ${incident.started_at || 'N/A'} | Completed: ${incident.completed_at || 'N/A'}`,
+      `Tokens: ${(incident.usage?.input_tokens || 0) + (incident.usage?.output_tokens || 0)} | Cost: $${(incident.usage?.cost_usd || 0).toFixed(4)}`,
+    ],
+    sections: [
+      { heading: 'Investigation findings', lines: findings.length ? findings : [incident.verdict || 'No cause recorded yet.'] },
+      { heading: 'Recommended actions', lines: incident.root_causes.flatMap((cause) => cause.suggested_action ? [cause.suggested_action] : []) },
+      { heading: 'Ruled out', lines: incident.ruled_out },
+      { heading: 'Open questions', lines: [...incident.data_gaps, ...incident.unresolved] },
+      { heading: 'Evidence trail', lines: steps },
+    ].filter((section) => section.lines.length),
+  };
+}
+
 export function PostmortemPanel({ incident, defaultOpen = false }: Props) {
   const [open, setOpen] = useState(defaultOpen);
   const [copied, setCopied] = useState(false);
@@ -171,22 +204,7 @@ export function PostmortemPanel({ incident, defaultOpen = false }: Props) {
   };
 
   const handleDownloadPdf = () => {
-    exportReportPdf({
-      filename: `postmortem-${incident.scenario_id || incident.id}.pdf`,
-      title: `Incident Postmortem: ${incident.title || incident.alert_name}`,
-      subtitle: `${incident.namespace}/${incident.workload} | Severity: ${incident.severity || 'critical'} | Confidence: ${Math.round(incident.confidence * 100)}%`,
-      meta: [
-        `Incident ID: ${incident.id}`,
-        `Started: ${incident.started_at || 'N/A'}  |  Completed: ${incident.completed_at || 'N/A'}`,
-        `Tokens: ${(incident.usage?.input_tokens || 0) + (incident.usage?.output_tokens || 0)} | Cost: $${(incident.usage?.cost_usd || 0).toFixed(4)}`,
-      ],
-      sections: [
-        {
-          heading: 'Postmortem Details & Grounded Evidence',
-          lines: markdown.split('\n'),
-        },
-      ],
-    });
+    exportReportPdf(postmortemPdfSpec(incident));
   };
 
   return (
