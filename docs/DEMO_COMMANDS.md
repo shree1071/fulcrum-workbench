@@ -88,3 +88,11 @@ FULCRUM_GRAPH_KUBE_CONTEXT=kind-fulcrum-test FULCRUM_GRAPH_NAMESPACE=boutique \
 docker compose -f demo-ecommerce/docker-compose.yml up -d --build --wait
 ```
 
+**12. Verify all three websites and Redis are healthy**
+```bash
+curl -sS -o /dev/null -w "Fulcrum UI (8080): HTTP %{http_code}\n" http://127.0.0.1:8080/
+curl -sS -o /dev/null -w "Online Boutique (8081): HTTP %{http_code}\n" http://127.0.0.1:8081/
+curl -sS -o /dev/null -w "Demo Storefront (3000): HTTP %{http_code}\n" http://127.0.0.1:3000/api/health
+docker exec fulcrum-redis redis-cli ping
+```
+
