@@ -152,3 +152,13 @@ curl -sS http://127.0.0.1:8080/api/graph/cluster | node -e "const d=JSON.parse(r
 ```
 > `frontend` may stay `degraded` briefly until the earlier `500` errors rotate out of the log window.
 
+---
+
+## 4. Demo B — Break & Fix Demo E-Commerce Compose (`:3000` / `:4000`) (Commands 21–27)
+
+**21. Confirm baseline healthy checkout (`HTTP 200`)**
+```bash
+curl -sS http://127.0.0.1:3000/api/products && echo "" && \
+  curl -sS -w "\nCheckout HTTP %{http_code}\n" -X POST http://127.0.0.1:3000/api/checkout
+```
+
