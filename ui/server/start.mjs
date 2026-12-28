@@ -1,7 +1,7 @@
 import { createStore } from './store.mjs';
 import { gateway } from './gateway.mjs';
 const env = process.env;
-const origin = 'http://127.0.0.1:8787';
+const origin = env.FULCRUM_ACCOUNT_ORIGIN || 'http://127.0.0.1:8080';
 const url = env.VITE_SUPABASE_URL || '';
 const hosted = env.FULCRUM_HOSTED_SYNC === 'enabled';
 const store = await createStore();
@@ -16,5 +16,7 @@ const app = gateway(store, {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean),
+  backend: env.FULCRUM_WORKBENCH_BACKEND || 'http://127.0.0.1:8083',
 });
-app.listen(8787, '127.0.0.1', () => console.log('Fulcrum accounts', origin));
+const port = Number(new URL(origin).port || (origin.startsWith('https:') ? 443 : 80));
+app.listen(port, '127.0.0.1', () => console.log('Fulcrum authenticated Workbench', origin));

@@ -5,7 +5,7 @@ import { clerkAuth } from './clerk.mjs';
 
 test('only current sessions from the configured Clerk instance and app origin are valid', async () => {
   const { privateKey, publicKey } = await generateKeyPair('RS256');
-  const origin = 'http://127.0.0.1:8787';
+  const origin = 'http://127.0.0.1:8080';
   const issuer = 'https://example.clerk.accounts.dev';
   const key = 'pk_test_' + Buffer.from('example.clerk.accounts.dev$').toString('base64');
   const auth = clerkAuth(key, origin, publicKey);

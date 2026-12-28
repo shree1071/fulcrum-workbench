@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createStore } from './store.mjs';
@@ -43,6 +43,13 @@ test('demo cookies are private, revocable and cannot access live services or ano
   const post = (url, cookie = '') =>
     fetch(origin + url, { method: 'POST', headers: { origin, cookie } });
   assert.equal((await get('/api/state')).status, 401);
+  const alias = origin.replace('127.0.0.1', 'localhost');
+  const redirect = await fetch(alias + '/?workspace=reports', { redirect: 'manual' });
+  assert.equal(redirect.status, 307);
+  assert.equal(redirect.headers.get('location'), origin + '/?workspace=reports');
+  assert.equal((await fetch(alias + '/account/demo', {
+    method: 'POST', headers: { origin: alias }, redirect: 'manual',
+  })).status, 403);
   assert.equal(
     (await fetch(origin + '/account/demo', { method: 'POST' })).status,
     403,
@@ -125,4 +132,72 @@ test('demo cookies are private, revocable and cannot access live services or ano
   });
   assert.equal(invalid.status, 401);
   assert.equal(invalid.headers.has('set-cookie'), false);
+});
+
+test('only operators see the current Workbench storefront notice through the account gateway', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'fulcrum-notice-'));
+  const store = await createStore('file:' + path.join(dir, 'local.db'));
+  const { createServer } = await import('node:http');
+  const server = createServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const app = gateway(store, { origin, url: '', operators: ['operator'], noticeDir: dir });
+  server.on('request', app);
+  t.after(async () => {
+    app.locals.stop();
+    server.close();
+    await store.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const notice = (sid = '') => fetch(origin + '/boutique-notice.json', {
+    headers: { cookie: 'fulcrum_session=' + sid },
+  }).then((r) => r.json());
+  const operator = await store.login('operator', 60000);
+  const other = await store.login('member', 60000);
+  const file = path.join(dir, 'boutique-notice.json');
+  await writeFile(file, JSON.stringify({ phase: 'outage', incidentId: 'inc-test' }));
+  assert.deepEqual(await notice(), {});
+  assert.deepEqual(await notice(other), {});
+  assert.equal((await notice(operator)).incidentId, 'inc-test');
+  await writeFile(file, JSON.stringify({ phase: 'recovered' }));
+  assert.deepEqual(await notice(operator), { phase: 'recovered' });
+});
+
+test('Grafana can deliver alerts through the loopback gateway without a browser session', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'fulcrum-grafana-gateway-'));
+  const db = await createStore('file:' + path.join(dir, 'local.db'));
+  const { createServer } = await import('node:http');
+  const backend = createServer((req, res) => {
+    if (req.method !== 'POST' || req.url !== '/api/webhooks/grafana') {
+      res.writeHead(404).end();
+      return;
+    }
+    res.writeHead(202, { 'content-type': 'application/json' }).end('{"accepted":true}');
+  });
+  backend.listen(0, '127.0.0.1');
+  await once(backend, 'listening');
+  const backendOrigin = 'http://127.0.0.1:' + backend.address().port;
+  const server = createServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const app = gateway(db, { origin, url: '', backend: backendOrigin });
+  server.on('request', app);
+  t.after(async () => {
+    app.locals.stop();
+    server.close();
+    backend.close();
+    await db.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const alert = await fetch(origin + '/api/webhooks/grafana', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{"status":"firing"}',
+  });
+  assert.equal(alert.status, 202);
+  assert.deepEqual(await alert.json(), { accepted: true });
+  assert.equal((await fetch(origin + '/api/state')).status, 401);
 });

@@ -9,6 +9,10 @@ import { clerkAuth } from './clerk.mjs';
 export function gateway(store, config) {
   const app = express();
   const { origin, url, key, operators = [] } = config;
+  const canonical = new URL(origin);
+  const alias = new URL(origin);
+  if (canonical.hostname === '127.0.0.1') alias.hostname = 'localhost';
+  else if (canonical.hostname === 'localhost') alias.hostname = '127.0.0.1';
   const clerk = config.publishableKey ? clerkAuth(config.publishableKey, origin) : null;
   const local = url === 'http://127.0.0.1:54321';
   const enabled = !!key && (local || url === 'https://xwmkyvelincrtsekvgcw.supabase.co');
@@ -59,13 +63,19 @@ export function gateway(store, config) {
   };
   app.disable('x-powered-by');
   app.use(async (req, res, next) => {
+    // Use one cookie and one Clerk authorized party for both local bookmarks.
+    if (alias.host !== canonical.host && req.headers.host?.toLowerCase() === alias.host &&
+        (req.method === 'GET' || req.method === 'HEAD') && req.originalUrl.startsWith('/')) {
+      return res.redirect(307, canonical.origin + req.originalUrl);
+    }
+    const grafanaWebhook = req.path === '/api/webhooks/grafana' && req.method === 'POST';
     if (
-      req.headers.host !== new URL(origin).host ||
-      (req.method !== 'GET' && req.method !== 'HEAD' && req.headers.origin !== origin)
+      req.headers.host !== canonical.host ||
+      (!grafanaWebhook && req.method !== 'GET' && req.method !== 'HEAD' && req.headers.origin !== origin)
     )
       return res.sendStatus(403);
     res.set('Cache-Control', 'no-store');
-    if (!/^\/(api|account)(\/|$)/.test(req.path)) return next();
+    if (!/^\/(api|account|mcp)(\/|$)/.test(req.path) && req.path !== '/boutique-notice.json') return next();
     req.sid = req.headers.cookie?.match(/(?:^|;\s*)fulcrum_session=([a-f0-9]{64})(?:;|$)/)?.[1] || '';
     req.session = await store.session(req.sid);
     if (
@@ -75,6 +85,14 @@ export function gateway(store, config) {
     )
       req.session = null;
     next();
+  });
+  // The lab script atomically updates the Workbench copy, outside dist-accounts.
+  app.get('/boutique-notice.json', (req, res, next) => {
+    if (!req.session || !operators.includes(req.session.owner)) return res.json({});
+    res.sendFile('boutique-notice.json', { root: config.noticeDir || 'dist', cacheControl: false }, (err) => {
+      if (err?.code === 'ENOENT') return res.json({});
+      if (err) next(err);
+    });
   });
   app.use('/account', express.json({ limit: '8mb' }));
   app.get('/account/status', (req, res) => res.json({ signedIn: Boolean(req.session) }));
@@ -144,7 +162,11 @@ export function gateway(store, config) {
     await store.logout(req.sid);
     res.clearCookie(cookie, options).sendStatus(204);
   });
-  app.use(['/account', '/api'], (req, res, next) => {
+  app.use(['/account', '/api', '/mcp'], (req, res, next) => {
+    // Grafana on this workstation has no Clerk session. Keep its inbound alert
+    // path available through the loopback-only gateway; all read/admin routes
+    // still require an authenticated operator below.
+    if (req.path === '/webhooks/grafana' && req.method === 'POST') return next();
     if (!req.session || (req.get('X-Workspace') && req.get('X-Workspace') !== req.session.owner))
       return res.sendStatus(401);
     next();
@@ -184,6 +206,11 @@ export function gateway(store, config) {
     }
   });
   app.use('/api', (req, res, next) => {
+    if (req.path === '/webhooks/grafana' && req.method === 'POST') {
+      delete req.headers.cookie;
+      delete req.headers.authorization;
+      return next();
+    }
     if (!operators.includes(req.session.owner))
       return res.status(403).json({ error: 'This account has no live workspace access.' });
     delete req.headers.cookie;
@@ -194,11 +221,27 @@ export function gateway(store, config) {
     '/api',
     createProxyMiddleware({
       pathRewrite: (path) => '/api' + path,
-      target: config.backend || 'http://127.0.0.1:8080',
+      target: config.backend || 'http://127.0.0.1:8083',
       changeOrigin: true,
     }),
   );
-  app.use(express.static('dist-accounts'));
+  app.use(['/api', '/mcp'], (req, res, next) => {
+    if (!operators.includes(req.session.owner))
+      return res.status(403).json({ error: 'This account has no live workspace access.' });
+    delete req.headers.cookie;
+    delete req.headers.authorization;
+    next();
+  });
+  app.use(
+    '/mcp',
+    createProxyMiddleware({
+      pathRewrite: (path) => '/mcp' + path,
+      target: config.backend || 'http://127.0.0.1:8083',
+      changeOrigin: true,
+    }),
+  );
+  app.use(express.static(config.uiDir || 'dist-accounts'));
+  app.get('*path', (req, res) => res.sendFile('index.html', { root: config.uiDir || 'dist-accounts' }));
   app.use((err, req, res, next) => {
     if (res.headersSent) return next(err);
     res.status(err.status || 500).json({ error: 'Workspace request failed' });
