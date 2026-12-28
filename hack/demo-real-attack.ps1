@@ -4,7 +4,8 @@ param(
     [string]$Action,
     [string]$Context = 'kind-fulcrum-test',
     [string]$Workbench = 'http://127.0.0.1:8080',
-    [int]$IncidentTimeoutSeconds = 90
+    [int]$IncidentTimeoutSeconds = 90,
+    [switch]$GrafanaOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -52,6 +53,16 @@ if (-not (Test-Path -LiteralPath $injectScript)) {
 }
 
 if ($Action -eq 'attack') {
+    if (-not $GrafanaOnly) {
+        # The injector handles the 8081 baseline and opens the incident on the first failure.
+        if ((Get-HttpStatus -Url $storefronts[1]) -ne 200) { throw 'Check the port 8082 forward or run recover before attack.' }
+        & $injectScript attack -Context $Context -Workbench $Workbench
+        $secondary = Get-HttpStatus -Url $storefronts[1]
+        if ($secondary -ne 500) { throw "Port 8081 failed but port 8082 returned $secondary. Check the forward and run recover." }
+        Write-Host "    $($storefronts[1]) -> HTTP 500"
+        Write-Host "    Open the dashboard: $Workbench/?workspace=investigations"
+        return
+    }
     $baseline = Get-StorefrontStatuses
     foreach ($url in $storefronts) {
         if ($baseline[$url] -ne 200) { throw "Start with a healthy storefront. $url returned $($baseline[$url]) (0 means no response)." }
@@ -69,7 +80,7 @@ if ($Action -eq 'attack') {
     }
     Write-Host '==> Applying a real Chaos Mesh currencyservice pod failure...' -ForegroundColor Cyan
     $runId = [guid]::NewGuid().ToString()
-    & $injectScript attack -Context $Context -RunId $runId
+    & $injectScript attack -Context $Context -RunId $runId -GrafanaOnly
     if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "Chaos Mesh attack failed with exit code $LASTEXITCODE" }
 
     $codes = Get-StorefrontStatuses

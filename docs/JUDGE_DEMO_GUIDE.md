@@ -2,7 +2,7 @@
 
 **Presenting today?** Start with the [live judge script](JUDGE_LIVE_DEMO.md) for the spoken walkthrough, two PowerShell commands and proof at each step.
 
-> Fulcrum connects a shopper’s failed request to the Kubernetes workload behind it. Grafana fires the alert, Fulcrum groups related signals, and Lory helps the operator check the cause against live evidence.
+> Fulcrum connects a shopper’s failed request to the workload behind it. The storefront probe opens an incident immediately on HTTP 500. Grafana adds independent monitoring signals, and Lory helps the operator check the cause.
 
 ---
 
@@ -61,7 +61,7 @@ Follow the [full walkthrough](JUDGE_LIVE_DEMO.md) or [one-minute version](JUDGE_
 | Judge’s question | Where to look |
 | --- | --- |
 | What broke? | Compare the working catalogue with the 500, then show the currency pod and frontend logs. |
-| How did Fulcrum find it? | Match the Grafana firing event to its `incident_id` in Incidents. A correlated alert can reuse a record. |
+| How did Fulcrum find it? | Show the incident ID returned to the HTTP probe, then compare any later Grafana events. |
 | What did the AI contribute? | Show the proposed explanation and verify the cited events against the cluster. |
 | Is it fixed? | Check the rollout, both HTTP responses and the reloaded catalogue. Allow time for the resolved webhook. |
 
@@ -69,7 +69,7 @@ Follow the [full walkthrough](JUDGE_LIVE_DEMO.md) or [one-minute version](JUDGE_
 
 Use PowerShell from the repository root on the dedicated `kind-fulcrum-test` lab. Both `8081` and `8082` must forward to `svc/frontend:80`. Recovery clears all experiments of the five supported Chaos Mesh kinds in `boutique` and restarts `currencyservice`.
 
-For just the lower-level Kubernetes and port 8081 checks, run `.\deploy\online-boutique-chaos\chaos-mesh\inject.ps1 attack` and then `.\deploy\online-boutique-chaos\chaos-mesh\inject.ps1 recover`. For the presentation, use the wrapper below.
+Both attack scripts open an investigation on the first observed HTTP 500. The wrapper also checks port 8082.
 
 ### Full attack-to-incident demo
 
@@ -83,7 +83,7 @@ For just the lower-level Kubernetes and port 8081 checks, run `.\deploy\online-b
 .\hack\demo-real-attack.ps1 recover
 ```
 
-The wrapper waits up to 90 seconds for a matching firing event after the storefront fails. [Troubleshoot a missing incident](JUDGE_LIVE_DEMO.md#if-something-goes-wrong) using the real webhook history. The [additional demo commands](DEMO_COMMANDS.md) cover separate scale, Compose and manual trigger exercises.
+Use `.\hack\demo-real-attack.ps1 attack -GrafanaOnly` for a separate demonstration of the webhook route. That mode waits up to 90 seconds for Grafana. [Troubleshoot a missing incident](JUDGE_LIVE_DEMO.md#if-something-goes-wrong) or see [additional demo commands](DEMO_COMMANDS.md).
 
 ---
 

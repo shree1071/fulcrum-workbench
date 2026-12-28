@@ -63,19 +63,19 @@ Keep **Incidents** open on localhost. The [notification helper](../deploy/online
 | --- | --- |
 | Experiment started | “The script applied the manifest. We’re waiting for a real request to fail.” |
 | Storefront returned HTTP 500 | “The script saw a failed request on port 8081. Grafana’s delivery is a separate check.” |
-| View incident | “The full wrapper matched a firing event to this incident ID. Let’s inspect it.” |
+| View incident | “The HTTP probe opened this investigation as soon as it observed a 500. Let’s inspect it.” |
 | Storefront returned HTTP 200 | “The rollout completed and port 8081 answered successfully. I’ll confirm port 8082 and reload the shop.” |
 
-Use the built UI from this checkout with `-ui-dir ui/dist`. If the banner is missing, check [the local notice](http://127.0.0.1:8080/boutique-notice.json) and refresh the page after rebuilding. The initial file contains `{}`. The start notice expires after 90 seconds, the outage notice after five minutes and the recovery notice after 30 seconds. Expiry alone does not establish recovery. The lower-level `inject.ps1` publishes the status only. Use the wrapper for the Grafana link.
+Use the built UI from this checkout with `-ui-dir ui/dist`. If the banner is missing, check [the local notice](http://127.0.0.1:8080/boutique-notice.json) and refresh the page after rebuilding. The initial file contains `{}`. The start notice expires after 90 seconds, the outage notice after five minutes and the recovery notice after 30 seconds. Expiry alone does not establish recovery.
 
 ## 3. Follow the alert into Fulcrum
 
-> Prometheus collects Kubernetes metrics. Grafana evaluates the rules and sends a webhook. Fulcrum decides whether to open an investigation or attach the signal to a related one. We can inspect that decision before we read the AI’s diagnosis.
+> The first failed homepage request opens a Fulcrum investigation. Prometheus collects Kubernetes metrics independently. Grafana can send a second signal when its rules fire.
 
-1. In Grafana, look for `BoutiquePodRestarts` on the current pod or `BoutiqueDeploymentUnavailable` on `currencyservice`. The former looks at a five-minute restart window. The latter checks unavailable replicas. Scraping, rule evaluation and notification grouping add delay.
-2. In **Incidents → Monitors**, show the Grafana webhook counters. The [demo script](../hack/demo-real-attack.ps1) compares events with its starting snapshot and checks for a fresh matching `firing` event and a listed incident ID. It reads the Workbench APIs and never posts an incident or a sample webhook.
-3. Read the source workload, timestamp, fingerprint, action and ID printed by the script. `opened` means a new investigation. `correlated` means Fulcrum attached the signal to an existing record and skipped a duplicate model call. The list count can stay flat.
-4. In **Incidents**, clear any search and open the matching workload and alert. Compare the raw event with the incident using the ID below. Run this in the first terminal after `attack` returns.
+1. In **Incidents**, clear the search and open **BoutiqueStorefrontHTTP500**. The script submits one request to `POST /api/incidents/trigger` after port 8081 changes from 200 to 500. Show the returned ID while Lory investigates.
+2. Read the two timings in the terminal. The first measures injector startup through the observed failure. The second measures the time from detection to the incident response. Neither includes the full AI investigation.
+3. In **Monitors**, check for later Grafana signals. A `BoutiquePodRestarts` event uses a five-minute window. `BoutiqueDeploymentUnavailable` checks unavailable replicas. The event can be correlated or open a separate incident.
+4. To demonstrate independent rule-based detection on a separate run, use `.\hack\demo-real-attack.ps1 attack -GrafanaOnly`. That mode skips the probe trigger and waits up to 90 seconds for a matching new webhook and listed ID. Use the commands below to inspect either path.
 
 ```powershell
 $after = Invoke-RestMethod "$api/webhooks/grafana/status"
@@ -98,7 +98,7 @@ Check the raw evidence behind the answer. An untraced citation or a confidence s
 
 ## 4. Restore the store and prove recovery
 
-Run recovery after the demo even if the alert wait times out. The default 90-second wait starts after the storefront checks. A timeout can leave the experiment active.
+Run recovery after the demo even if incident submission fails or the Grafana wait times out. The experiment can still be active.
 
 ```powershell
 .\hack\demo-real-attack.ps1 recover
@@ -125,7 +125,7 @@ The report identified PodChaos, but its automatic evidence check traced **0 of 2
 | --- | --- |
 | HTTP 000 or no response before the run | Fix the port-forward and verify both URLs return 200. No HTTP response is different from a server returning 500. |
 | Experiment created, store still healthy | Check `describe podchaos` for selector matches and injection errors. Confirm both forwards target the lab frontend. |
-| HTTP 500, no new incident row | Check Grafana rule state and recent events. Follow `correlated` to its incident. If no event arrived, inspect the contact point, notification policy and webhook URL. Recover the store before debugging further. |
+| HTTP 500, no new incident row | Check the Workbench URL and look for the printed ID in the incident API. In Grafana-only mode check the event action and follow the linked incident. Recover before retrying. |
 | Only an older pod appears | Compare the name with the baseline. Allow old restart metrics to age out before repeating. Avoid mixing a manual trigger or a scale-to-zero exercise with this run. |
 | Recovery stalls | Check rollout status, pod events and port-forwards. If the earlier scale exercise left zero desired replicas, restore the recorded replica count. Restarting a scaled-down deployment alone will not add replicas. |
 
@@ -134,7 +134,7 @@ The report identified PodChaos, but its automatic evidence check traced **0 of 2
 | Time | Show | Say |
 | --- | --- | --- |
 | 0–15 s | Failed store and currency pod | “The store normally loads. I made its currency dependency unavailable. You can see the pod lost readiness and the shopper now gets a 500.” |
-| 15–30 s | Grafana and Monitors | “The monitoring rule fired. This timestamp and incident ID show where the alert went, even when Fulcrum grouped it with an existing investigation.” |
+| 15–30 s | Incidents | “The homepage probe opened this incident on the first 500. We can investigate now while Grafana evaluates the cluster metrics.” |
 | 30–45 s | Incident and raw events | “Lory suggests a cause. I check the named experiment, affected pod and frontend error before accepting it.” |
 | 45–60 s | Recovery terminal | “I’m clearing the fault. Our success criteria are ready replicas, HTTP 200 on both forwards and a working catalogue.” |
 

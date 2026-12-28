@@ -34,16 +34,16 @@ Run PowerShell from the repository root in the dedicated `kind-fulcrum-test` lab
 .\hack\demo-real-attack.ps1 attack
 ```
 
-The local **Incidents** page shows a banner when the experiment starts. It turns red when the script measures HTTP 500 on port 8081. The wrapper adds **View incident** after matching a Grafana event to a listed ID. Recovery shows a green confirmation for 30 seconds. The banner works independently of Grafana and never creates an incident.
+On the first HTTP 500 from port 8081, the script immediately calls `POST /api/incidents/trigger`. Open **Incidents → BoutiqueStorefrontHTTP500** or click **View incident** in the banner. The investigation starts asynchronously. The wrapper checks port 8082 after submitting the incident.
 
 Both PowerShell entry points publish to the local Workbench’s `ui/dist/boutique-notice.json`. Build the UI first and serve that directory from this checkout. [See how to distinguish a script notification from an alert](docs/JUDGE_LIVE_DEMO.md#what-the-banner-proves).
 
 | What to show | How to verify it |
 | --- | --- |
-| Healthy baseline | The wrapper checks both homepages return 200 and prints the currency pods it will watch. |
+| Healthy baseline | The wrapper checks both storefront URLs for HTTP 200 before injection. |
 | Customer impact | Watch for 500 on both ports. Show the currency lookup error, the PodChaos conditions and the loss of pod readiness. |
-| Detection | A Grafana rule fires on metrics from Prometheus. The wrapper looks for a new firing event with a matching workload and checks the returned ID against `GET /api/incidents`. |
-| Investigation | `opened` starts an investigation. `correlated` attaches the signal to an existing record. Follow the event’s ID even if the number of incidents stays constant. Compare Lory’s explanation with the raw events. |
+| Detection | The script checks port 8081 every 250 ms between requests. It reports how long the outage took to appear and how long Fulcrum took to confirm the ID. |
+| Investigation | Follow the probe’s incident ID. Grafana can later correlate its alert or open a separate record. Compare Lory’s explanation with the raw events. |
 
 **Recover after showing the incident, even if the alert wait times out**
 
@@ -53,7 +53,7 @@ Both PowerShell entry points publish to the local Workbench’s `ui/dist/boutiqu
 
 Show the rollout finishing, ready currency replicas, both HTTP 200 responses and the reloaded catalogue. A completed investigation alone cannot prove recovery. Grafana may send its resolved notification later.
 
-In rehearsal, the store took about 15–20 seconds to fail. The [wrapper](hack/demo-real-attack.ps1) allows another 90 seconds for a matching incident by default. [See the recorded timeline](docs/JUDGE_LIVE_DEMO.md#what-happened-in-rehearsal) or [diagnose missing alerts](docs/JUDGE_LIVE_DEMO.md#if-something-goes-wrong).
+Chaos Mesh took about 15–20 seconds to affect the storefront in an earlier rehearsal. Timing varies. For a longer demo, run `.\hack\demo-real-attack.ps1 attack -GrafanaOnly` to skip the direct trigger and wait up to 90 seconds for an independent webhook. [See the recorded timeline](docs/JUDGE_LIVE_DEMO.md#what-happened-in-rehearsal) or [diagnose missing alerts](docs/JUDGE_LIVE_DEMO.md#if-something-goes-wrong).
 
 ## 1. Problem Statement & Product Scope
 
@@ -116,7 +116,7 @@ flowchart LR
     P -. "Merged KB -> Instant Recall" .-> B
 ```
 
-1. **Incident intake** supports Grafana webhooks (`POST /api/webhooks/grafana`), the Fault Suite (`POST /api/chaos/inject`), health monitoring and manual triggers (`POST /api/incidents/trigger`). The live judge demo uses Grafana.
+1. **Incident intake** supports Grafana webhooks (`POST /api/webhooks/grafana`), the Fault Suite (`POST /api/chaos/inject`), health monitoring and manual triggers (`POST /api/incidents/trigger`). The short demo uses the HTTP probe and the longer version uses Grafana.
 2. **Evidence-bounded ReAct investigation (`LoopInvestigator`):** Gemini calls read-only diagnostic tools (`what_changed`, `search_runbooks`, `pod_status`, `kube_events`, `query_metrics`, `query_logs`, `network_drops`) with secret redaction ([`internal/redact/`](internal/redact/)) and `<untrusted_data>` wrapping ([`internal/untrusted/`](internal/untrusted/)). Every tool observation is stamped with a stable evidence handle (`EV-001`, `EV-002`, ...) and inspectable in the split-pane **Trace Inspector (`View Trace`)**.
 3. **Adversarial Verification (`verifyFindings`):** A verification pass checks surviving root causes against the actual tool transcript, separates confirmed findings from `ruled_out`, `data_gaps`, and `unresolved`, and computes `Traced / Total` grounding.
 4. **Live Service Map, Heatmaps & PDF Live Reports:** The **Incidents** dashboard renders all 9 Online Boutique microservices across 4 tiers (`ENTRY` → `L1` → `L2` → `DOWNSTREAM`) with live-measured Bezier call edges and `ORIGIN` badges, alongside **`ERROR RATIO HEATMAP`** (`10×10s` rolling windows), synchronized `SERVICES` breakdown charts, and **`Live Reports` / `Postmortem`** with BEFORE/AFTER topology diffs, Gemini-authored custom dashboards, and native **`Export PDF`** downloads.
