@@ -94,3 +94,11 @@ Source: [From multi-line queries to no-code investigations](https://grafana.com/
 - **Monitoring Distributed Systems (Ch. 6):** <https://sre.google/sre-book/monitoring-distributed-systems/> — documents how noisy paging causes engineers to *“second-guess, skim, or even ignore incoming alerts, sometimes even ignoring a ‘real’ page that’s masked by the noise.”*
 - **Effective Troubleshooting (Ch. 12):** <https://sre.google/sre-book/effective-troubleshooting/> — emphasizes checking component metrics/logs and identifying *what changed* in the system, inputs, or environment.
 
+---
+
+## 8. Technical Alignment Notes (Slides vs. Repo)
+
+- **Agent runtime:** Fulcrum runs a **Go 1.26** `LoopInvestigator` calling Gemini’s `:streamGenerateContent?alt=sse` endpoint directly (rebuilt from the earlier FastAPI/ADK prototype noted on Slide 6).
+- **Model compatibility:** The live 14-fault benchmark was recorded on `gemini-3-flash-preview` (**14/14**) and `gemini-2.5-flash` (**13/14**). Some newer Google AI Studio keys return `404` for `gemini-2.5-flash` and recommend `gemini-3.5-flash-lite`; pass `-model gemini-3.5-flash-lite` to switch models with zero code changes.
+- **No fabricated stats:** Do **not** cite `43%` low-signal time or `38%` missed incidents as Grafana alert-fatigue stats; use the verified 2026 figures in Section 7 above.
+
