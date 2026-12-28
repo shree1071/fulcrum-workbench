@@ -18,3 +18,7 @@ Verified framing, primary-source citations, presenter script (Slides 1–3), and
 
 > “Worse, once you look at the alert, most engineers **don’t have the specialized skills or time to write PromQL, LogQL, and Grafana queries under pressure** — just like Grafana’s own blog points out.”
 
+### Fulcrum Solution (~15 sec)
+
+> “**Fulcrum** solves this end to end. It coalesces cascading alerts into one incident, runs a **Go 1.26** multi-agent loop on **Gemini** equipped with reusable **Query Skills** for Grafana, Prometheus, and Loki, and posts **`EV-001` cited proof** to Slack or Teams.”
+
