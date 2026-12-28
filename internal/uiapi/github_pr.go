@@ -601,7 +601,7 @@ func buildCodeRabbitPRBody(
 		topCause = inc.RootCauses[0].Summary
 	}
 
-	b.WriteString("### 🛡️ Fulcrum AI SRE — Automated Fix PR\n\n")
+	b.WriteString("### Summary by Fulcrum AI SRE\n\n")
 	fmt.Fprintf(&b, "- **Root Cause:** %s\n", truncateText(topCause, 200))
 	fmt.Fprintf(&b, "- **Scope:** `%s/%s` · **Repo:** `%s@%s` · **Model:** `%s` (`%.0f%%` confidence)\n",
 		inc.Namespace, nonEmpty(inc.Workload, "checkout-api"), repo, baseBranch, nonEmpty(inc.Model, "gemini-2.5-flash"), inc.Confidence*100)
@@ -611,7 +611,7 @@ func buildCodeRabbitPRBody(
 		if len(shortSHA) > 7 {
 			shortSHA = shortSHA[:7]
 		}
-		fmt.Fprintf(&b, "- **Regression Commit:** [`%s`](%s) (`%s`)\n", shortSHA, culprit.HTMLURL, strings.SplitN(strings.TrimSpace(culprit.Message), "\n", 2)[0])
+		fmt.Fprintf(&b, "- **Culprit Commit:** [`%s`](%s) (`%s`)\n", shortSHA, culprit.HTMLURL, strings.SplitN(strings.TrimSpace(culprit.Message), "\n", 2)[0])
 	}
 	b.WriteString("\n#### Changes\n\n| File | Fix |\n| --- | --- |\n")
 	for _, ch := range changes {
@@ -643,6 +643,10 @@ func buildCodeRabbitPRBody(
 		}
 	}
 
+	b.WriteString("\n#### Review workflow\n\n```mermaid\nsequenceDiagram\n" +
+		"    Fulcrum->>GitHub: Propose fix with incident evidence\n" +
+		"    GitHub->>Reviewer: Request review of the diff and checks\n" +
+		"    Reviewer->>GitHub: Approve or request changes\n```\n")
 	b.WriteString("\n> **Safety:** `threatcheck` & `kbvalidate` passed · Requires human SRE merge approval.\n")
 	return b.String()
 }
