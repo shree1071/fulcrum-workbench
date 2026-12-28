@@ -21,3 +21,8 @@ git clone --depth 1 https://github.com/shree1071/online-boutique-chaos.git
 cd fulcrum-workbench
 ```
 
+**2. Check installed prerequisites**
+```bash
+git --version && go version && node --version && npm --version && docker version --format '{{.Server.Version}}' && kubectl version --client && kind version
+```
+
