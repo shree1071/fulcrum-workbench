@@ -41,3 +41,10 @@ go build -o /tmp/fulcrum ./cmd/fulcrum && ls -lh /tmp/fulcrum
 kind create cluster --name fulcrum-test --wait 180s && kubectl --context kind-fulcrum-test --request-timeout=15s get --raw=/readyz
 ```
 
+**6. Deploy Online Boutique into the `boutique` namespace**
+```bash
+kubectl --context kind-fulcrum-test create namespace boutique
+kubectl --context kind-fulcrum-test -n boutique apply --dry-run=server -f ../online-boutique-chaos/release/kubernetes-manifests.yaml
+kubectl --context kind-fulcrum-test -n boutique apply -f ../online-boutique-chaos/release/kubernetes-manifests.yaml
+```
+
