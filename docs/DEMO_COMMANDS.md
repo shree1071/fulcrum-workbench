@@ -81,7 +81,7 @@ UI_DIR="$(pwd)/ui/dist"
 FULCRUM_GRAPH_KUBE_CONTEXT=kind-fulcrum-test FULCRUM_GRAPH_NAMESPACE=boutique \
   sh -c 'cd "$(mktemp -d)" && exec /tmp/fulcrum workbench -offline -addr 127.0.0.1:8080 -ui-dir "$1"' _ "$UI_DIR"
 ```
-> Drop `-offline` and export `GEMINI_API_KEY` (plus optional Slack/GitHub App vars) to run live Gemini investigations.
+> Drop `-offline` and export `GEMINI_API_KEY` (plus optional Slack/GitHub App vars) to run live Gemini investigations. For newer keys where `gemini-2.5-flash` returns `404`, pass `-model gemini-3.5-flash-lite`.
 
 **11. Start the 3-container Demo E-commerce Docker Compose stack**
 ```bash
