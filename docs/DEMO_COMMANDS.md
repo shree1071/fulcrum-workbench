@@ -238,3 +238,17 @@ kind delete cluster --name fulcrum-test
 | Checkout Fault Endpoint | `POST http://127.0.0.1:4000/admin/fault` | Modes: `healthy`, `http_500`, `db_timeout`, `bad_config`, `crash` |
 | Optional Live Integrations | `GEMINI_API_KEY`, `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_CHANNEL`, `GITHUB_APP_ID`, `GITHUB_INSTALLATION_ID`, `GITHUB_PRIVATE_KEY_PATH`, `GITHUB_REPO` | Enable live Gemini AI, Slack Socket Mode, and GitHub App PR creation |
 | Optional Chaos Mesh CRDs | `deploy/online-boutique-chaos/chaos-mesh/experiments/` | Requires Helm + Chaos Mesh `2.7.0` on `kind-fulcrum-test` |
+
+---
+
+## Live Gemini & Query Skills Smoke Check
+
+Verify a configured live Gemini key with a minimal round-trip:
+
+```bash
+curl -sS -X POST http://127.0.0.1:8080/api/chat \
+  -H "Content-Type: application/json" \
+  -d '{"message":"Reply with OK and nothing else.","prompt":"Reply with OK and nothing else."}'
+```
+
+Open **Skills** in the workbench UI to preview `/skill grafana`, `/skill prometheus`, and `/skill loki` locally without spending model tokens. See [PITCH_AND_EVIDENCE.md](PITCH_AND_EVIDENCE.md) for the Slide 1–3 script and verified citations.
