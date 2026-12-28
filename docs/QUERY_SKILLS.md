@@ -17,3 +17,5 @@ Open **Skills**, select a guide and send the command. The guide opens locally wi
 Edit `internal/uiapi/query_skills.json` and rebuild both the Go binary and UI. Use patterns supported by both Go and JavaScript. Keep examples generic and free of credentials. The catalog grants no connector access.
 
 References include [Prometheus query functions](https://prometheus.io/docs/prometheus/latest/querying/functions/) and [Loki query best practices](https://grafana.com/docs/loki/latest/query/bp-query/).
+
+See [PITCH_AND_EVIDENCE.md](PITCH_AND_EVIDENCE.md) for the verified query-language adoption research cited in the deck and [DEMO_COMMANDS.md](DEMO_COMMANDS.md) for the 30-command live demo runbook.
