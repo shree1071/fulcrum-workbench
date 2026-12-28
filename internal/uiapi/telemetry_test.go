@@ -154,6 +154,39 @@ func TestRunbooksAndChaosInjectEndpoints(t *testing.T) {
 	if rrFault.Code != http.StatusOK || !strings.Contains(rrFault.Body.String(), `"origin_service":"payment"`) {
 		t.Fatalf("chaos inject unexpected = %d %s", rrFault.Code, rrFault.Body.String())
 	}
+	var injected struct {
+		Incident     *IncidentRecord `json:"incident"`
+		TriggerError string          `json:"trigger_error"`
+	}
+	rrTrigger := httptest.NewRecorder()
+	h.ServeHTTP(rrTrigger, httptest.NewRequest(http.MethodPost, "/api/chaos/inject", strings.NewReader(`{"fault":"pod-kill","auto_trigger":true}`)))
+	if rrTrigger.Code != http.StatusOK {
+		t.Fatalf("auto-trigger chaos status = %d, body = %s", rrTrigger.Code, rrTrigger.Body.String())
+	}
+	if err := json.Unmarshal(rrTrigger.Body.Bytes(), &injected); err != nil {
+		t.Fatalf("decode auto-trigger chaos response: %v", err)
+	}
+	if injected.TriggerError != "" || injected.Incident == nil || injected.Incident.ID == "" {
+		t.Fatalf("auto-trigger did not return an incident: error=%q incident=%+v", injected.TriggerError, injected.Incident)
+	}
+	rrList := httptest.NewRecorder()
+	h.ServeHTTP(rrList, httptest.NewRequest(http.MethodGet, "/api/incidents", nil))
+	var listed struct {
+		Incidents []*IncidentRecord `json:"incidents"`
+	}
+	if err := json.Unmarshal(rrList.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("decode incident list: %v", err)
+	}
+	found := false
+	for _, incident := range listed.Incidents {
+		if incident.ID == injected.Incident.ID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("auto-triggered incident %q is missing from GET /api/incidents", injected.Incident.ID)
+	}
 	rrRec := httptest.NewRecorder()
 	h.ServeHTTP(rrRec, httptest.NewRequest(http.MethodPost, "/api/chaos/inject", strings.NewReader(`{"fault":"recover","auto_trigger":false}`)))
 	if rrRec.Code != http.StatusOK || !strings.Contains(rrRec.Body.String(), `"healthy":true`) {
