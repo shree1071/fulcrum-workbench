@@ -26,3 +26,8 @@ cd fulcrum-workbench
 git --version && go version && node --version && npm --version && docker version --format '{{.Server.Version}}' && kubectl version --client && kind version
 ```
 
+**3. Install dependencies and build the Fulcrum React UI (`ui/dist/`)**
+```bash
+npm --prefix ui ci && npm --prefix ui run build
+```
+
