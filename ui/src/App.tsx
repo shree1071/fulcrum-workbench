@@ -4,7 +4,7 @@ import {bindProject,serviceId} from './boutique'
 import {followupGraph} from './graphState'
 import {workspaceConnections,withSources} from './sources'
 import {accounts,readRecord,saveRecord,sandbox} from './workspace'
-import {AccountButton} from './AccountGate'
+import {AccountButton, hasClerkAccount} from './AccountGate'
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -47,6 +47,7 @@ import { InvestigationTimeline } from './components/InvestigationTimeline';
 import { LandingPage, type WorkbenchTargetPage } from './components/LandingPage';
 import { DocsPage } from './components/DocsPage';
 import { LiveReportsPage } from './components/LiveReportsPage';
+import { ReportsLibrary, ExerciseArchive } from './components/ReportsLibrary';
 import { IncidentDelivery } from './components/IncidentDelivery';
 import { LiveTelemetryAtlas } from './components/LiveTelemetryAtlas';
 import { BoutiqueNotice } from './components/BoutiqueNotice';
@@ -168,7 +169,7 @@ export function App({ initialPage = 'landing', connector = null }: { initialPage
   const [turns, setTurns] = useState<ChatTurn[]>(() => {
     if(accounts)return (readRecord('chat') as ChatTurn[])??[]
     try {
-      const raw = sessionStorage.getItem(TURNS_KEY);
+      const raw = localStorage.getItem(TURNS_KEY) ?? sessionStorage.getItem(TURNS_KEY);
       const parsed = raw ? JSON.parse(raw) : [];
       return Array.isArray(parsed) ? (parsed as ChatTurn[]) : [];
     } catch {
@@ -188,7 +189,9 @@ export function App({ initialPage = 'landing', connector = null }: { initialPage
       return
     }
     try {
-      sessionStorage.setItem(TURNS_KEY, JSON.stringify(turns.slice(-25)));
+      const serialized = JSON.stringify(turns.slice(-25));
+      localStorage.setItem(TURNS_KEY, serialized);
+      sessionStorage.setItem(TURNS_KEY, serialized);
     } catch {
       /* storage disabled — conversation stays in memory only */
     }
@@ -871,7 +874,11 @@ export function App({ initialPage = 'landing', connector = null }: { initialPage
                   busy={busy}
                 />
               ) : page === 'reports' || (page === 'investigations' && incSubTab === 'reports') ? (
-                <LiveReportsPage state={state} incidents={incidents} evalReport={evalReport} onRefresh={refreshAll} />
+                <>
+                  <ExerciseArchive />
+                  {hasClerkAccount() && <ReportsLibrary incidents={incidents} />}
+                  <LiveReportsPage state={state} incidents={incidents} evalReport={evalReport} onRefresh={refreshAll} />
+                </>
               ) : (
             <div className="space-y-6">
               <div className="flex flex-wrap items-start justify-between gap-4">
