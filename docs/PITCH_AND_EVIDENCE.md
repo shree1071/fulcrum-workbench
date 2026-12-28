@@ -89,3 +89,8 @@ Source: [From multi-line queries to no-code investigations](https://grafana.com/
 
 > “Getting developers to learn observability query languages is one of the biggest blockers to adopting observability. Developers want the benefits of observability but don’t want to learn an entire new language in order to realize them.”
 
+### Google SRE Book (Reference Context)
+
+- **Monitoring Distributed Systems (Ch. 6):** <https://sre.google/sre-book/monitoring-distributed-systems/> — documents how noisy paging causes engineers to *“second-guess, skim, or even ignore incoming alerts, sometimes even ignoring a ‘real’ page that’s masked by the noise.”*
+- **Effective Troubleshooting (Ch. 12):** <https://sre.google/sre-book/effective-troubleshooting/> — emphasizes checking component metrics/logs and identifying *what changed* in the system, inputs, or environment.
+
