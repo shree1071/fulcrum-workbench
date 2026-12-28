@@ -144,3 +144,11 @@ kubectl --context kind-fulcrum-test -n boutique scale deployment/currencyservice
   kubectl --context kind-fulcrum-test -n boutique rollout status deployment/currencyservice --timeout=180s
 ```
 
+**20. Verify recovery across storefront, deployments, and Fulcrum graph**
+```bash
+curl -sS -o /dev/null -w "Homepage HTTP %{http_code}\n" http://127.0.0.1:8081/
+kubectl --context kind-fulcrum-test -n boutique get deployments
+curl -sS http://127.0.0.1:8080/api/graph/cluster | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(JSON.stringify({http:d.snapshot?.http,health:d.snapshot?.health},null,2));"
+```
+> `frontend` may stay `degraded` briefly until the earlier `500` errors rotate out of the log window.
+
