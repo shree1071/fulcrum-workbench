@@ -26,3 +26,15 @@ Verified framing, primary-source citations, presenter script (Slides 1–3), and
 
 > “And because **15%** of engineers don’t trust autonomous AI yet, **zero production changes happen without human approval** — backed by secret redaction, ThreatCheck scanning, a `$0.50` per-run cap, and a SHA-256 hash-chained audit ledger. Live across **14 fault scenarios**, Fulcrum scored **14/14** with **100%** grounding — versus **16.7%** for a raw-log baseline.”
 
+---
+
+## 3. Slide 3 — Novelty & Market Analysis (~38 sec)
+
+> “So what makes Fulcrum different from existing tools? Four things:
+> 1. **A Learning Loop** — every fix PR adds a validated KB entry, so repeat incidents use **~80% fewer tokens**.
+> 2. **An Evidence Gate** — every claim is quote-checked; weak evidence becomes an explicit data gap, never a guess.
+> 3. **Change-to-PR** — we pin outages to the exact commit diff and open a human-gated fix PR.
+> 4. **Tamper-evident auditing** via a SHA-256 hash chain.
+>
+> At roughly **\$0.003 per incident** on Gemini 3 Flash, our wedge is simple: **small GKE teams of 10 to 100 developers without a dedicated SRE**, already running Prometheus and Slack — with zero SaaS lock-in thanks to open MCP.”
+
