@@ -3,7 +3,8 @@ param(
     [ValidateSet('attack', 'recover')]
     [string]$Action,
     [string]$Context = 'kind-fulcrum-test',
-    [string]$Workbench = 'http://127.0.0.1:8080',
+    [string]$Workbench = 'http://127.0.0.1:8083',
+    [string]$Dashboard = 'http://127.0.0.1:8080',
     [int]$IncidentTimeoutSeconds = 90,
     [switch]$GrafanaOnly
 )
@@ -53,6 +54,7 @@ if (-not (Test-Path -LiteralPath $injectScript)) {
 }
 
 if ($Action -eq 'attack') {
+    Write-Host "    Live service graph: $Dashboard/?workspace=graph (check for LIVE, not DEMO)"
     if (-not $GrafanaOnly) {
         # The injector handles the 8081 baseline and opens the incident on the first failure.
         if ((Get-HttpStatus -Url $storefronts[1]) -ne 200) { throw 'Check the port 8082 forward or run recover before attack.' }
@@ -60,7 +62,7 @@ if ($Action -eq 'attack') {
         $secondary = Get-HttpStatus -Url $storefronts[1]
         if ($secondary -ne 500) { throw "Port 8081 failed but port 8082 returned $secondary. Check the forward and run recover." }
         Write-Host "    $($storefronts[1]) -> HTTP 500"
-        Write-Host "    Open the dashboard: $Workbench/?workspace=investigations"
+        Write-Host "    Open the dashboard: $Dashboard/?workspace=investigations"
         return
     }
     $baseline = Get-StorefrontStatuses
@@ -115,7 +117,7 @@ if ($Action -eq 'attack') {
     Write-Host "    Alert: $($matchedEvent.alert_name) ($($matchedEvent.action)) at $($matchedEvent.timestamp)"
     Write-Host "    Source: $($matchedEvent.namespace)/$($matchedEvent.workload) | fingerprint: $($matchedEvent.fingerprint)"
     Write-Host "    Workload: $($record.namespace)/$($record.workload) | status: $($record.status)"
-    Write-Host "    Open the dashboard: $Workbench/?workspace=investigations"
+    Write-Host "    Open the dashboard: $Dashboard/?workspace=investigations"
     exit 0
 }
 

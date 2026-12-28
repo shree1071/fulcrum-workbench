@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('setup', 'workbench', 'forward', 'status')]
+    [ValidateSet('setup', 'workbench', 'gateway', 'forward', 'status')]
     [string]$Action,
     [switch]$Live
 )
@@ -11,6 +11,7 @@ $lab = Join-Path $env:LOCALAPPDATA 'FulcrumDemo'
 $binary = Join-Path $lab 'fulcrum.exe'
 $context = 'kind-fulcrum-test'
 $ui = Join-Path $repo 'ui\dist'
+$accountUi = Join-Path $repo 'ui\dist-accounts'
 
 function Invoke-DemoCommand {
     param([string]$Executable)
@@ -22,9 +23,18 @@ if ($Action -eq 'forward') {
     Invoke-DemoCommand kubectl --context $context -n boutique port-forward --address 127.0.0.1 svc/frontend 8081:80 8082:80
     return
 }
+if ($Action -eq 'gateway') {
+    $gatewayFile = Join-Path $repo 'ui\server\start.mjs'
+    if (!(Test-Path "$accountUi\index.html")) { throw 'Run setup first.' }
+    $env:FULCRUM_ACCOUNT_ORIGIN = 'http://127.0.0.1:8080'
+    $env:FULCRUM_WORKBENCH_BACKEND = 'http://127.0.0.1:8083'
+    Push-Location (Join-Path $repo 'ui')
+    try { Invoke-DemoCommand node --env-file-if-exists=.env --env-file-if-exists=.env.local --env-file-if-exists=.env.accounts.local $gatewayFile } finally { Pop-Location }
+    return
+}
 if ($Action -eq 'workbench') {
-    if (!(Test-Path $binary) -or !(Test-Path "$ui\boutique-notice.json")) { throw 'Run setup first.' }
-    $options = @('workbench', '-addr', '127.0.0.1:8080', '-ui-dir', $ui)
+    if (!(Test-Path $binary) -or !(Test-Path "$ui\boutique-notice.json") -or !(Test-Path "$accountUi\index.html")) { throw 'Run setup first.' }
+    $options = @('workbench', '-addr', '127.0.0.1:8083', '-ui-dir', $ui)
     if ($Live) {
         if (!$env:GEMINI_API_KEY) { throw 'Set GEMINI_API_KEY in this terminal to use -Live.' }
     } else {
@@ -39,11 +49,14 @@ if ($Action -eq 'workbench') {
 if ($Action -eq 'status') {
     Invoke-DemoCommand kubectl --context $context -n boutique get deployment frontend currencyservice
     Invoke-DemoCommand kubectl --context $context -n chaos-mesh get pods
-    foreach ($endpoint in '8080/api/incidents', '8080/boutique-notice.json', '8081/', '8082/') {
+    foreach ($endpoint in '8080/account/config', '8080/account/status', '8080/boutique-notice.json', '8083/api/incidents', '8081/', '8082/') {
         $url = "http://127.0.0.1:$endpoint"
         $response = Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 6
         if ($response.StatusCode -ne 200) { throw "Unexpected response from $url" }
-        if ($endpoint -like '8080/*') { $response.Content | ConvertFrom-Json | Out-Null }
+        if ($endpoint -like '8080/account/config') {
+            $configuration = $response.Content | ConvertFrom-Json
+            if (!$configuration.clerkKey) { throw 'Clerk is not configured. Set VITE_CLERK_PUBLISHABLE_KEY in ui/.env.local and rebuild accounts.' }
+        }
         Write-Host "$url -> HTTP 200"
     }
     return
@@ -59,6 +72,7 @@ Push-Location $repo
 try {
     Invoke-DemoCommand npm.cmd --prefix ui ci
     Invoke-DemoCommand npm.cmd --prefix ui run build
+    Invoke-DemoCommand npm.cmd --prefix ui run accounts:build
     Invoke-DemoCommand go build -p 2 -o $binary ./cmd/fulcrum
 } finally { Pop-Location }
 
@@ -99,4 +113,4 @@ Invoke-DemoCommand kubectl --context $context get crd podchaos.chaos-mesh.org
 foreach ($deployment in 'currencyservice','frontend','productcatalogservice','cartservice') {
     Invoke-DemoCommand kubectl --context $context -n boutique rollout status "deployment/$deployment" --timeout=300s
 }
-Write-Host 'Setup complete. Run .\hack\windows-demo.ps1 workbench and .\hack\windows-demo.ps1 forward in separate terminals.'
+Write-Host 'Setup complete. Start workbench, gateway and forward in three terminals.'

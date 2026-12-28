@@ -8,7 +8,7 @@ and hack/windows-demo.ps1. Check Git, Go, Node/npm, Docker Desktop in Linux
 container mode, kind, kubectl and Helm. Identify any missing prerequisites.
 Use only the local kind-fulcrum-test cluster. Preserve other clusters, running
 services and local edits. Run .\hack\windows-demo.ps1 setup once if needed.
-Start workbench and forward in separate long-running terminals, then run status.
+Start workbench, gateway and forward in separate long-running terminals, then run status.
 Confirm both deployments are ready and all four HTTP checks return 200.
 Use offline investigation unless I supplied my own GEMINI_API_KEY and asked
 for live mode. Do not print credentials. Open the local Incidents page.
@@ -34,37 +34,49 @@ The script creates the local `fulcrum-test` kind cluster if missing. It installs
 
 ## Start the demo
 
-**Terminal 1** serves the Workbench at [Incidents](http://127.0.0.1:8080/?workspace=investigations).
+The Go API listens privately on `8083`. Clerk and the signed-in UI are served on port `8080`.
+
+**Terminal 1** starts the Go Workbench backend on loopback port `8083`.
 
 ```powershell
 .\hack\windows-demo.ps1 workbench
 ```
 
-The default uses offline investigation replay. The storefront, Chaos Mesh experiment, HTTP probes and incident creation still run locally. For live AI analysis, set your own `GEMINI_API_KEY` in this terminal and run `.\hack\windows-demo.ps1 workbench -Live` instead. Use a clean shell without unrelated messaging integrations. The default attack uses direct HTTP detection. Prometheus and Grafana are optional and require the [separate monitoring setup](../README.md#add-prometheus-and-grafana).
+The default uses offline investigation replay. The storefront, Chaos Mesh experiment, probes and incident creation still run locally. Set your own `GEMINI_API_KEY` and use `workbench -Live` for live AI analysis.
 
-**Terminal 2** keeps the two storefront URLs connected to the same frontend.
+**Terminal 2** starts the Clerk gateway and serves the authenticated UI on port `8080`.
+
+```powershell
+.\hack\windows-demo.ps1 gateway
+```
+
+Setup builds `ui/dist-accounts`. Clerk must be configured with your own application keys in `ui/.env.local`. Add your Clerk user ID to `FULCRUM_OPERATOR_IDS` to grant access to live infrastructure. Other signed-in users get the sample workspace. The gateway verifies sessions, requires a login for `/api` and `/mcp`, and proxies authorized operator requests to `8083`.
+
+**Terminal 3** keeps both storefront URLs connected to the same frontend.
 
 ```powershell
 .\hack\windows-demo.ps1 forward
 ```
 
-**Terminal 3** checks the deployments, monitoring components and HTTP responses.
+**Terminal 4** checks Clerk configuration, deployments, Chaos Mesh and the API paths.
 
 ```powershell
 .\hack\windows-demo.ps1 status
 ```
 
-Look for ready frontend and currency deployments, running Chaos Mesh pods, HTTP 200 on the incident API and notice file, and HTTP 200 on both [8081](http://127.0.0.1:8081/) and [8082](http://127.0.0.1:8082/). If a port is busy, identify its owner before changing anything. Use Ctrl+C in the corresponding demo terminal to stop a previous demo process.
+Look for ready frontend and currency deployments, running Chaos Mesh pods, HTTP 200 from `/account/config` and the notice file, and HTTP 200 from both storefront URLs. Open [Incidents](http://127.0.0.1:8080/?workspace=investigations). It should ask you to sign in with Clerk before showing the workspace.
 
 ## On stage
 
-Keep both server terminals running. In terminal 3, start the experiment.
+Keep both server terminals running. Open the [service graph](http://127.0.0.1:8080/?workspace=graph) and check for **Live** beside Online Boutique with auto-refresh on. **Demo** uses sample data. If you see it, check the signed-in Clerk ID against `FULCRUM_OPERATOR_IDS` and restart the gateway after changing the list.
+
+In terminal 3, start the experiment.
 
 ```powershell
 .\hack\demo-real-attack.ps1 attack
 ```
 
-Open **BoutiqueStorefrontHTTP500** in Incidents. The probe starts the investigation on the first HTTP 500. Show the failed page and the evidence in the [presenter guide](JUDGE_LIVE_DEMO.md).
+The graph shows the experiment starting while the script checks the storefront. On the first HTTP 500 it highlights frontend and currency. Select **View incident** to open **BoutiqueStorefrontHTTP500**. Show the failed page and the evidence in the [presenter guide](JUDGE_LIVE_DEMO.md).
 
 Run recovery even if incident submission failed.
 
@@ -82,4 +94,4 @@ kubectl --context kind-fulcrum-test -n boutique get pods -l app=currencyservice
 kubectl --context kind-fulcrum-test -n boutique rollout status deployment/currencyservice --timeout=90s
 ```
 
-After recovery, Ctrl+C in terminals 1 and 2 stops the local processes. The cluster remains available for the next demo.
+After recovery, Ctrl+C in terminals 1, 2 and 3 stops the local processes. The cluster remains available for the next demo.
