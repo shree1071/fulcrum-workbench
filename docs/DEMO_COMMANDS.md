@@ -162,3 +162,8 @@ curl -sS http://127.0.0.1:3000/api/products && echo "" && \
   curl -sS -w "\nCheckout HTTP %{http_code}\n" -X POST http://127.0.0.1:3000/api/checkout
 ```
 
+**22. Break: inject `http_500` fault in `checkout-api`**
+```bash
+curl -sS -X POST http://127.0.0.1:4000/admin/fault -H "Content-Type: application/json" -d '{"mode":"http_500"}' && echo ""
+```
+
