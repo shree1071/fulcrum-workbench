@@ -83,3 +83,9 @@ Source: <https://grafana.com/observability-survey/2026/>
 | **38%** | **Complexity and overhead** is the #1 overall observability concern | Motivates single-binary Go runtime + unified triage |
 | **77% / 15%** | 77% see value in autonomous AI action, **but 15% don’t trust AI to do it yet** | Motivates human-only approval gate + `EV-001` citations |
 
+### Grafana Labs Blog — Query-Language Adoption Barrier (Oct 23, 2024)
+
+Source: [From multi-line queries to no-code investigations](https://grafana.com/blog/from-multi-line-queries-to-no-code-investigations-meeting-grafana-users-where-they-are/) (Jen Villa, Grafana Labs Blog)
+
+> “Getting developers to learn observability query languages is one of the biggest blockers to adopting observability. Developers want the benefits of observability but don’t want to learn an entire new language in order to realize them.”
+
