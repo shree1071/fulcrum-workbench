@@ -22,3 +22,7 @@ Verified framing, primary-source citations, presenter script (Slides 1–3), and
 
 > “**Fulcrum** solves this end to end. It coalesces cascading alerts into one incident, runs a **Go 1.26** multi-agent loop on **Gemini** equipped with reusable **Query Skills** for Grafana, Prometheus, and Loki, and posts **`EV-001` cited proof** to Slack or Teams.”
 
+### Guardrails & Live Proof (~15 sec)
+
+> “And because **15%** of engineers don’t trust autonomous AI yet, **zero production changes happen without human approval** — backed by secret redaction, ThreatCheck scanning, a `$0.50` per-run cap, and a SHA-256 hash-chained audit ledger. Live across **14 fault scenarios**, Fulcrum scored **14/14** with **100%** grounding — versus **16.7%** for a raw-log baseline.”
+
