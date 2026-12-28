@@ -220,3 +220,21 @@ curl -sS http://127.0.0.1:8080/api/incidents | head -c 800 && echo ""
 docker compose -f demo-ecommerce/docker-compose.yml down
 ```
 
+**30. Delete the disposable `kind-fulcrum-test` cluster (when completely done)**
+```bash
+kind delete cluster --name fulcrum-test
+```
+
+---
+
+## Quick Reference
+
+| Surface | URL / Env Vars | Purpose |
+| :--- | :--- | :--- |
+| Fulcrum Workbench UI | `http://127.0.0.1:8080/` | Operator UI, Fault Suite, Telemetry, Incidents |
+| Fulcrum Live Service Graph | `http://127.0.0.1:8080/?workspace=graph&view=cluster` | Real-time `kind-fulcrum-test` / `boutique` health & HTTP logs |
+| Online Boutique Storefront | `http://127.0.0.1:8081/` | 12-service Kubernetes e-commerce demo |
+| Demo E-commerce Storefront | `http://127.0.0.1:3000/` | 3-container Docker Compose storefront |
+| Checkout Fault Endpoint | `POST http://127.0.0.1:4000/admin/fault` | Modes: `healthy`, `http_500`, `db_timeout`, `bad_config`, `crash` |
+| Optional Live Integrations | `GEMINI_API_KEY`, `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_CHANNEL`, `GITHUB_APP_ID`, `GITHUB_INSTALLATION_ID`, `GITHUB_PRIVATE_KEY_PATH`, `GITHUB_REPO` | Enable live Gemini AI, Slack Socket Mode, and GitHub App PR creation |
+| Optional Chaos Mesh CRDs | `deploy/online-boutique-chaos/chaos-mesh/experiments/` | Requires Helm + Chaos Mesh `2.7.0` on `kind-fulcrum-test` |
