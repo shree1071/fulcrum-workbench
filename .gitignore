@@ -58,3 +58,6 @@ website/.hugo_build.lock
 /ui/prisma/*.db*
 /ui/.fulcrum-local/
 /ui/.clerk/
+
+# Local browser sessions, screenshots, logs and dependencies for report smoke tests
+/tmp/reports-e2e/
