@@ -106,3 +106,12 @@ Open in browser before injecting faults:
 - Fulcrum Live Service Graph: `http://127.0.0.1:8080/?workspace=graph&view=cluster`
 - Demo Storefront: `http://127.0.0.1:3000/`
 
+---
+
+## 3. Demo A — Break & Fix Online Boutique (`:8081`) (Commands 14–20)
+
+**14. Break (sustained outage): scale `currencyservice` down to `0` replicas**
+```bash
+kubectl --context kind-fulcrum-test -n boutique scale deployment/currencyservice --replicas=0
+```
+
