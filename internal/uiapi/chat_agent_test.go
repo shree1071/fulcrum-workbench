@@ -5,6 +5,8 @@ package uiapi
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -274,5 +276,81 @@ func TestChatAgentRetriesAndPreservesEvidenceOnFailure(t *testing.T) {
 	}
 	if !strings.Contains(res.Answer, "kb_search") {
 		t.Fatalf("expected preserved evidence digest in Answer, got %q", res.Answer)
+	}
+}
+
+type failingChatModel struct{}
+
+func (m *failingChatModel) Complete(_ context.Context, _ providers.CompletionRequest) (providers.CompletionResponse, error) {
+	return providers.CompletionResponse{}, fmt.Errorf("503 high demand")
+}
+
+func TestBoutiqueIncidentPreloadsRealGrafanaSnapshots(t *testing.T) {
+	promSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		q := r.URL.Query().Get("query")
+		metricName := `{"pod":"currencyservice-abc"}`
+		val := "1"
+		switch {
+		case strings.Contains(q, "replicas_unavailable"):
+			metricName = `{"deployment":"currencyservice"}`
+			val = "1"
+		case strings.Contains(q, "memory_working_set"):
+			metricName = `{"pod":"currencyservice-abc"}`
+			val = "32.5"
+		case strings.Contains(q, "network_receive"):
+			metricName = `{"pod":"currencyservice-abc"}`
+			val = "140.2"
+		}
+		fmt.Fprintf(w, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":%s,"values":[[1700000000,"%s"],[1700000060,"%s"]]}]}}`, metricName, val, val)
+	}))
+	defer promSrv.Close()
+	t.Setenv("PROMETHEUS_URL", promSrv.URL)
+	t.Setenv("GRAFANA_URL", "http://127.0.0.1:3001")
+
+	svc, err := NewService(Options{WorkDir: t.TempDir(), ForceOffline: true})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	inc := &IncidentRecord{
+		ID:        "inc-boutique-500",
+		AlertName: "BoutiqueStorefrontHTTP500",
+		Namespace: "boutique",
+		Workload:  "currencyservice",
+		Severity:  "critical",
+		Status:    "investigating",
+		Title:     "Storefront HTTP 500",
+	}
+	svc.mu.Lock()
+	svc.incidents[inc.ID] = inc
+	svc.order = []string{inc.ID}
+	svc.mu.Unlock()
+	svc.SetChatModel(&failingChatModel{})
+
+	res, err := svc.RunChatAgent(context.Background(), ChatAgentRequest{
+		Message:    "why is it failing?",
+		IncidentID: inc.ID,
+		Mode:       "agent",
+	})
+	if err != nil {
+		t.Fatalf("RunChatAgent: %v", err)
+	}
+	snapCount := 0
+	for _, st := range res.Steps {
+		if st.Tool == "prometheus_query_range" {
+			snapCount++
+			if strings.Contains(strings.ToLower(st.Args), "currencyservice traffic") {
+				t.Fatalf("unexpected flat traffic snapshot: %s", st.Args)
+			}
+		}
+	}
+	if snapCount != 3 {
+		t.Fatalf("expected 3 preloaded Grafana snapshots, got %d (steps=%d)", snapCount, len(res.Steps))
+	}
+	if res.TokenStats == nil || !res.TokenStats.RecoveredEvidence {
+		t.Fatalf("expected recovered evidence digest when model fails, got %+v", res.TokenStats)
+	}
+	if !strings.Contains(res.Answer, "Unavailable Replicas") || !strings.Contains(res.Answer, "Memory Working Set") {
+		t.Fatalf("expected ready snapshot summary in Answer, got %q", res.Answer)
 	}
 }

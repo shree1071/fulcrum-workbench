@@ -72,7 +72,7 @@ Rules:
 - Use k8s_cluster_status for live Kubernetes deployment readiness, pod restarts, active Chaos Mesh faults (active_chaos), dependency edges, and frontend HTTP logs/p95 in the configured namespace. Never declare a cluster healthy just because deployments are 1/1 — always check active_chaos AND CPU/memory via prometheus_query_range (Grafana panel 5/6) or check_monitors before concluding everything is healthy.
 - Use search_runbooks to consult team runbooks/cookbooks, slack_read_channel for recent Slack messages, github_list_prs for recent PRs, and list_connectors to check which integrations are live.
 - The Docker telemetry tools (pod_status, query_logs, query_metrics, kube_events, network_drops) only describe the legacy local Docker demo stack, not Kubernetes.
-- When Prometheus is connected, prefer prometheus_metrics to discover real metric names, prometheus_alerts to inspect firing/pending thresholds, and prometheus_query_range to capture point-in-time visual metric snapshots supporting every metric-based claim (the UI renders prometheus_query_range automatically as an interactive chart with baseline/peak markers and a Grafana Explore link). Never guess metric names when prometheus_metrics can list them.
+- When Prometheus is connected, prefer prometheus_metrics to discover real metric names, prometheus_alerts to inspect firing/pending thresholds, and prometheus_query_range to capture point-in-time visual metric snapshots supporting every metric-based claim (the UI renders prometheus_query_range automatically as an interactive chart with baseline/peak markers and a Grafana Explore link). Never guess metric names when prometheus_metrics can list them. For Google Online Boutique (namespace="boutique"), NEVER invent HTTP/gRPC "traffic" or "request rate" PromQL queries (they return flat 0); use the real preloaded/Grafana panels (kube_deployment_status_replicas_unavailable, kube_pod_container_status_restarts_total, container_memory_working_set_bytes, container_network_receive_bytes_total, container_cpu_usage_seconds_total).
 - When Grafana is connected, use grafana_dashboards to surface matching dashboard links alongside metric snapshots.
 - Only when an engineer explicitly asks to send, open, or create a GitHub PR (e.g. "open a pr", "send a fix" with their requested changes), call send_github_pr passing their requested change notes in the instructions field and include the returned live GitHub PR URL.
 - Only when an engineer explicitly asks to merge a PR (e.g. "open a pr and merge it", "merge the fix"), call send_github_pr first if no open PR exists, then call merge_github_pr with the returned pr_number so the PR merges under Fulcrum's GitHub App and restores the live service.
@@ -322,6 +322,19 @@ func (s *Service) RunChatAgent(ctx context.Context, req ChatAgentRequest) (*Chat
 			priorUsed += len(piece)
 		}
 		tools = s.ChatTools()
+		if rec.Namespace == "boutique" {
+			preloaded := s.preloadBoutiqueSnapshots(ctx, len(res.Steps), rec.Workload)
+			if len(preloaded) > 0 {
+				res.Steps = append(res.Steps, preloaded...)
+				content += "\nPreloaded live Grafana/Prometheus snapshots (reuse these IDs; do NOT re-fetch or invent HTTP traffic queries):"
+				for _, ev := range preloaded {
+					s.emit("chat_tool_step", res.ID, ev)
+					if digest, ok := digestMetricSnapshot(ev.Output); ok {
+						content += "\n[" + ev.EvidenceID + "] " + digest
+					}
+				}
+			}
+		}
 	} else if req.Graph != nil {
 		if err := req.Graph.validate(); err != nil {
 			return nil, err
@@ -394,6 +407,11 @@ func (s *Service) RunChatAgent(ctx context.Context, req ChatAgentRequest) (*Chat
 	messages := []providers.Message{{Role: "user", Content: content}}
 	stats := &ChatTokenStats{}
 	callCache := make(map[string]ToolEvent)
+	for _, ev := range res.Steps {
+		if ev.Error == "" && ev.Tool == "prometheus_query_range" {
+			callCache[canonicalToolKey(ev.Tool, ev.Args)] = ev
+		}
+	}
 	step := len(res.Steps)
 	limit := step + chatAgentMaxSteps
 	for step < limit {
@@ -569,4 +587,91 @@ func fallbackEvidenceDigest(header string, steps []ToolEvent) string {
 		fmt.Fprintf(&b, ": %s", out)
 	}
 	return b.String()
+}
+
+// preloadBoutiqueSnapshots captures the real moving Grafana/Prometheus panels
+// for Online Boutique outages in parallel before calling Gemini, saving a full
+// tool-call round-trip and guaranteeing useful charts even if the model fails.
+func (s *Service) preloadBoutiqueSnapshots(ctx context.Context, startStep int, workload string) []ToolEvent {
+	cfg := s.observabilityConfig()
+	if cfg.promURL == "" {
+		return nil
+	}
+	descTarget := "boutique"
+	if strings.TrimSpace(workload) != "" {
+		descTarget = strings.TrimSpace(workload) + " in boutique"
+	}
+	specs := []SnapshotRequest{
+		{
+			Query:         `kube_deployment_status_replicas_unavailable{namespace="boutique"} > 0`,
+			Title:         "Unavailable Replicas (boutique)",
+			Description:   "Deployments with unavailable replicas affecting " + descTarget,
+			Unit:          "replicas",
+			WindowMinutes: 60,
+		},
+		{
+			Query:         `sum by (pod) (container_memory_working_set_bytes{namespace="boutique",container!="",container!="POD"}) / 1048576`,
+			Title:         "Memory Working Set by Service (MiB)",
+			Description:   "Live container memory footprint across boutique pods",
+			Unit:          "MiB",
+			WindowMinutes: 60,
+		},
+		{
+			Query:         `sum by (pod) (rate(container_network_receive_bytes_total{namespace="boutique"}[2m]))`,
+			Title:         "Network Receive by Pod (bytes/s)",
+			Description:   "Inbound pod network rate from cAdvisor (real traffic signal)",
+			Unit:          "B/s",
+			WindowMinutes: 60,
+		},
+	}
+
+	pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+
+	type snapOut struct {
+		ev ToolEvent
+		ok bool
+	}
+	results := make([]snapOut, len(specs))
+	var wg sync.WaitGroup
+	for i, sp := range specs {
+		wg.Add(1)
+		go func(idx int, req SnapshotRequest) {
+			defer wg.Done()
+			t0 := time.Now()
+			snap, err := s.CaptureMetricSnapshot(pctx, req)
+			if err != nil || snap == nil || len(snap.Series) == 0 {
+				return
+			}
+			argsB, _ := json.Marshal(req)
+			outB, err := json.Marshal(snap)
+			if err != nil {
+				return
+			}
+			results[idx] = snapOut{
+				ok: true,
+				ev: ToolEvent{
+					Tool:       "prometheus_query_range",
+					Args:       string(argsB),
+					Output:     string(outB),
+					DurationMs: time.Since(t0).Milliseconds(),
+					Timestamp:  time.Now().UTC(),
+				},
+			}
+		}(i, sp)
+	}
+	wg.Wait()
+
+	var events []ToolEvent
+	step := startStep
+	for _, r := range results {
+		if !r.ok {
+			continue
+		}
+		step++
+		r.ev.Step = step
+		r.ev.EvidenceID = fmt.Sprintf("EV-%03d", step)
+		events = append(events, r.ev)
+	}
+	return events
 }
