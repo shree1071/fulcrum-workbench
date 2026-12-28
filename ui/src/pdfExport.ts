@@ -67,9 +67,9 @@ interface DrawRow {
 
 /**
  * Generates a valid multi-page PDF-1.4 document using Helvetica / Helvetica-Bold
- * and triggers a browser file download.
+ * and returns the resulting PDF for download or private storage.
  */
-export function exportReportPdf(spec: PdfDocumentSpec): void {
+export function createReportPdf(spec: PdfDocumentSpec): Blob {
   const rows: DrawRow[] = [];
   for (const l of wrapLine(spec.title, 62)) {
     rows.push({ text: l, size: 16, bold: true, spaceAfter: 6 });
@@ -87,7 +87,7 @@ export function exportReportPdf(spec: PdfDocumentSpec): void {
       }
     }
   }
-  rows.push({ text: '________________________________________________________________________________________', size: 9, muted: true, spaceAfter: 10 });
+  rows.push({ text: '', size: 4, spaceAfter: 5 });
 
   for (const sec of spec.sections) {
     rows.push({ text: '', size: 6, spaceAfter: 4 });
@@ -121,6 +121,7 @@ export function exportReportPdf(spec: PdfDocumentSpec): void {
   let y = topY;
 
   const flushPage = (pageNum: number) => {
+    streamLines.push('0.10 0.44 0.42 rg 48 760 516 3 re f', '0.85 0.88 0.92 rg 48 46 516 1 re f');
     streamLines.push(
       `BT /F1 8.5 Tf 0.45 0.47 0.52 rg ${marginX} 30 Td (${pdfEscape(`Fulcrum AI SRE Report | Page ${pageNum}`)}) Tj ET`,
     );
@@ -131,12 +132,12 @@ export function exportReportPdf(spec: PdfDocumentSpec): void {
 
   for (const r of rows) {
     const stepY = r.size + r.spaceAfter;
-    if (y - stepY < bottomY && streamLines.length > 0) {
+    if (y - stepY - (r.bold ? 16 : 0) < bottomY && streamLines.length > 0) {
       flushPage(pages.length + 1);
     }
     if (r.text) {
       const font = r.bold ? '/F2' : '/F1';
-      const color = r.muted ? '0.35 0.38 0.44 rg' : '0.08 0.09 0.12 rg';
+      const color = r.bold && r.size === 12 ? '0.10 0.44 0.42 rg' : r.muted ? '0.35 0.38 0.44 rg' : '0.08 0.13 0.22 rg';
       streamLines.push(
         `BT ${font} ${r.size} Tf ${color} ${marginX} ${y.toFixed(1)} Td (${pdfEscape(r.text)}) Tj ET`,
       );
@@ -190,10 +191,15 @@ export function exportReportPdf(spec: PdfDocumentSpec): void {
     bytes[i] = body.charCodeAt(i) & 0xff;
   }
   const blob = new Blob([bytes], { type: 'application/pdf' });
+  return blob;
+}
+
+export function exportReportPdf(spec: PdfDocumentSpec): void {
+  const blob = createReportPdf(spec);
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
   a.download = spec.filename.endsWith('.pdf') ? spec.filename : `${spec.filename}.pdf`;
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
