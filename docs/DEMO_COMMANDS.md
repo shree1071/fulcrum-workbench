@@ -115,3 +115,9 @@ Open in browser before injecting faults:
 kubectl --context kind-fulcrum-test -n boutique scale deployment/currencyservice --replicas=0
 ```
 
+**15. Confirm the homepage and product page return `HTTP 500`**
+```bash
+curl -sS -o /dev/null -w "Homepage HTTP %{http_code}\n" http://127.0.0.1:8081/
+curl -sS -o /dev/null -w "Product HTTP %{http_code}\n" http://127.0.0.1:8081/product/OLJCESPC7Z
+```
+
