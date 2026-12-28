@@ -56,18 +56,18 @@
 
 ## 3. What to show on stage
 
-Follow the [full walkthrough](JUDGE_LIVE_DEMO.md) or [one-minute version](JUDGE_LIVE_DEMO.md#one-minute-version). The short version assumes the outage is already visible. A complete run includes alert delivery and rollout time.
+Follow the [full walkthrough](JUDGE_LIVE_DEMO.md) or [one-minute version](JUDGE_LIVE_DEMO.md#one-minute-version). The short version assumes the outage is already visible. A complete run includes incident submission and storefront recovery.
 
 | Judge’s question | Where to look |
 | --- | --- |
 | What broke? | Compare the working catalogue with the 500, then show the currency pod and frontend logs. |
 | How did Fulcrum find it? | Show the incident ID returned to the HTTP probe, then compare any later Grafana events. |
 | What did the AI contribute? | Show the proposed explanation and verify the cited events against the cluster. |
-| Is it fixed? | Check the rollout, both HTTP responses and the reloaded catalogue. Allow time for the resolved webhook. |
+| Is it fixed? | Show two successful rounds on both ports and reload the catalogue. Allow time for the resolved webhook. |
 
 ## 4. Fault injection and recovery
 
-Use PowerShell from the repository root on the dedicated `kind-fulcrum-test` lab. Both `8081` and `8082` must forward to `svc/frontend:80`. Recovery clears all experiments of the five supported Chaos Mesh kinds in `boutique` and restarts `currencyservice`.
+Use PowerShell from the repository root on the dedicated `kind-fulcrum-test` lab. Both `8081` and `8082` must forward to `svc/frontend:80`. See the [Windows setup guide](WINDOWS_DEMO.md) for a new machine. The wrapper removes the named currency experiment, probes both ports and requests a restart only if both still return server errors after five seconds.
 
 Both attack scripts open an investigation on the first observed HTTP 500. The wrapper also checks port 8082.
 

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Radio } from 'lucide-react';
 
 type Notice = {
-  phase: 'started' | 'outage' | 'recovered';
+  phase: 'started' | 'outage' | 'recovering' | 'recovered';
   at: number;
   incidentId?: string;
 };
@@ -10,7 +10,8 @@ type Notice = {
 const messages = {
   started: 'Currency pod experiment started · Checking storefront',
   outage: 'Storefront returned HTTP 500 · Currency pod failure experiment',
-  recovered: 'Storefront returned HTTP 200 · Currency service rollout complete',
+  recovering: 'Removing the fault · Checking storefront availability',
+  recovered: 'Storefront recovered · HTTP 200 confirmed',
 };
 
 export function BoutiqueNotice({ open }: { open: (id: string) => void }) {
@@ -52,7 +53,7 @@ export function BoutiqueNotice({ open }: { open: (id: string) => void }) {
         <div className="text-sm font-medium">{messages[notice.phase]}</div>
         <div className="mt-1 text-xs opacity-80">
           Chaos Mesh · boutique/currencyservice · {new Date(notice.at).toLocaleTimeString()}
-          {down && !notice.incidentId && ' · No linked Grafana incident yet'}
+          {down && !notice.incidentId && ' · Waiting for incident link'}
         </div>
       </div>
       {notice.incidentId && (

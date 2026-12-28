@@ -5,7 +5,8 @@ param(
     [string]$Context = "kind-fulcrum-test",
     [string]$RunId = [guid]::NewGuid().ToString(),
     [string]$Workbench = 'http://127.0.0.1:8080',
-    [switch]$GrafanaOnly
+    [switch]$GrafanaOnly,
+    [switch]$DemoRecovery
 )
 
 $ErrorActionPreference = "Stop"
@@ -24,24 +25,53 @@ function Get-StorefrontCode {
 }
 
 if ($Experiment -eq "recover") {
-    Write-Host "==> Clearing all Chaos Mesh experiments in namespace 'boutique'..."
-    kubectl --context $Context -n boutique delete podchaos,networkchaos,stresschaos,httpchaos,dnschaos --all --ignore-not-found
-    if ($LASTEXITCODE -ne 0) { throw "Failed to clear Chaos Mesh experiments in boutique." }
-    Write-Host "==> Restarting currencyservice for fast recovery..."
-    kubectl --context $Context -n boutique rollout restart deployment/currencyservice | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "Failed to restart currencyservice." }
-    kubectl --context $Context -n boutique rollout status deployment/currencyservice --timeout=90s
-    if ($LASTEXITCODE -ne 0) { throw "Could not confirm currencyservice rollout. Check the deployment before retrying." }
-    $code = 0
-    for ($i = 1; $i -le 12; $i++) {
-        $code = Get-StorefrontCode
-        if ($code -eq 200) { break }
-        Start-Sleep -Seconds 2
+    $elapsed = [Diagnostics.Stopwatch]::StartNew()
+    $urls = @('http://127.0.0.1:8081/')
+    if ($DemoRecovery) {
+        $urls += 'http://127.0.0.1:8082/'
+        $resources = @('podchaos', 'online-boutique-currency-pod-failure')
+    } else {
+        $resources = @('podchaos,networkchaos,stresschaos,httpchaos,dnschaos', '-l', 'chaos.fulcrum.dev/suite=true')
     }
-    if ($code -ne 200) { throw "Storefront recovery unconfirmed. Port 8081 returned $code (0 means no HTTP response)." }
-    Publish-BoutiqueNotice -Phase recovered -RunId $RunId
-    Write-Host "==> Recovered. Storefront http://127.0.0.1:8081/ -> HTTP $code"
-    exit 0
+    Write-Host '==> Removing the Chaos Mesh fault and checking the storefront...'
+    kubectl --context $Context -n boutique delete @resources --ignore-not-found --wait=false --request-timeout=15s
+    if ($LASTEXITCODE -ne 0) { throw "Failed to request Chaos Mesh cleanup in boutique." }
+    Publish-BoutiqueNotice -Phase recovering -RunId $RunId
+
+    # A ready storefront can serve traffic while Kubernetes drains an old replica.
+    $probeTimer = [Diagnostics.Stopwatch]::StartNew()
+    $restarted = $false
+    $healthyRounds = 0
+    $codes = @{}
+    while ($probeTimer.Elapsed.TotalSeconds -lt 100) {
+        foreach ($url in $urls) { $codes[$url] = Get-StorefrontCode -Url $url }
+        if (@($urls | Where-Object { $codes[$_] -ne 200 }).Count -eq 0) {
+            $healthyRounds++
+            if ($healthyRounds -ge 2) {
+                Publish-BoutiqueNotice -Phase recovered -RunId $RunId
+                foreach ($url in $urls) { Write-Host "    $url -> HTTP 200" }
+                Write-Host "==> Storefront recovered in $($elapsed.ElapsedMilliseconds) ms (two successful checks)." -ForegroundColor Green
+                return
+            }
+        } else {
+            $healthyRounds = 0
+        }
+
+        # A missing port-forward is not a reason to restart a healthy deployment.
+        if (-not $restarted -and $probeTimer.Elapsed.TotalSeconds -ge 5 -and
+            @($urls | Where-Object { $codes[$_] -lt 500 }).Count -eq 0) {
+            Write-Host '==> Storefront still failing. Restarting currencyservice once...'
+            kubectl --context $Context -n boutique rollout restart deployment/currencyservice --request-timeout=10s | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Could not restart currencyservice. Inspect deployment and pod events.' }
+            $restarted = $true
+        }
+        if ($probeTimer.Elapsed.TotalSeconds -ge 12 -and $codes.Values -contains 0) {
+            throw 'No response from a storefront port. Check the frontend port-forward before retrying recovery.'
+        }
+        Start-Sleep -Milliseconds 350
+    }
+    $summary = ($urls | ForEach-Object { "$_ -> $($codes[$_])" }) -join ', '
+    throw "Recovery unconfirmed ($summary). Zero means no HTTP response. Check port-forwards, PodChaos and currencyservice readiness."
 }
 
 $map = @{

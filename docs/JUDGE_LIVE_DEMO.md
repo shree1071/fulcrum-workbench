@@ -10,7 +10,7 @@ Use the local Kubernetes lab for the live demo. Allow several minutes for the fu
 
 Open [Online Boutique](http://127.0.0.1:8081/), [Grafana alert rules](http://127.0.0.1:3001/alerting/list) and [Fulcrum Incidents](http://127.0.0.1:8080/?workspace=investigations). Use PowerShell from the repository root. The [lab setup](../README.md#kubernetes-on-docker-desktop) covers the cluster, monitoring and Workbench.
 
-Use a dedicated `kind-fulcrum-test` lab. Recovery clears **all PodChaos, NetworkChaos, StressChaos, HTTPChaos and DNSChaos experiments in `boutique`** and restarts `currencyservice`. Keep other experiments out of this run.
+For a new machine, use the [Windows setup and Codex prompt](WINDOWS_DEMO.md). The demo wrapper removes only `online-boutique-currency-pod-failure` in the dedicated `kind-fulcrum-test` lab. The lower-level `inject.ps1 recover` clears labeled Fulcrum suite experiments across the five supported kinds.
 
 ```powershell
 kubectl --context kind-fulcrum-test -n boutique get deployment frontend currencyservice
@@ -64,7 +64,8 @@ Keep **Incidents** open on localhost. The [notification helper](../deploy/online
 | Experiment started | “The script applied the manifest. We’re waiting for a real request to fail.” |
 | Storefront returned HTTP 500 | “The script saw a failed request on port 8081. Grafana’s delivery is a separate check.” |
 | View incident | “The HTTP probe opened this investigation as soon as it observed a 500. Let’s inspect it.” |
-| Storefront returned HTTP 200 | “The rollout completed and port 8081 answered successfully. I’ll confirm port 8082 and reload the shop.” |
+| Removing the fault | “The recovery request is in. The script is checking both storefront addresses.” |
+| Storefront recovered | “Both addresses returned 200 twice. Let’s reload the store.” |
 
 Use the built UI from this checkout with `-ui-dir ui/dist`. If the banner is missing, check [the local notice](http://127.0.0.1:8080/boutique-notice.json) and refresh the page after rebuilding. The initial file contains `{}`. The start notice expires after 90 seconds, the outage notice after five minutes and the recovery notice after 30 seconds. Expiry alone does not establish recovery.
 
@@ -107,7 +108,9 @@ kubectl --context kind-fulcrum-test -n boutique get deployment currencyservice
 kubectl --context kind-fulcrum-test -n boutique get pods -l app=currencyservice
 ```
 
-> I’ve removed the fault and restarted currencyservice. The rollout has finished, the service has ready replicas again, and both requests return 200. Let’s reload the catalogue so you can see what the shopper sees.
+> I’ve requested fault removal. Once both ports return 200 twice, we can reload the catalogue and check the shopper’s experience. Kubernetes may still be cleaning up an old pod.
+
+The wrapper checks immediately and retries after 350 ms between rounds. It requests a restart only if both addresses still return server errors after five seconds. A missing port-forward needs to be restored separately.
 
 Show that the named experiment is gone. Refresh the same store page and confirm it renders products. A successful homepage check covers that route only. Show Grafana’s `resolved` event separately when it arrives. Restart alerts may remain active until the lookback window passes. A `completed` investigation can coexist with a broken storefront.
 
@@ -138,6 +141,6 @@ The report identified PodChaos, but its automatic evidence check traced **0 of 2
 | 30–45 s | Incident and raw events | “Lory suggests a cause. I check the named experiment, affected pod and frontend error before accepting it.” |
 | 45–60 s | Recovery terminal | “I’m clearing the fault. Our success criteria are ready replicas, HTTP 200 on both forwards and a working catalogue.” |
 
-If the rollout is still running, say recovery is pending. Show the completed checks when they arrive. For a strict cutoff, label the [rehearsal results](#what-happened-in-rehearsal) as historical.
+If HTTP checks are still running, say recovery is pending. Show the completed checks when they arrive. For a strict cutoff, label the [rehearsal results](#what-happened-in-rehearsal) as historical.
 
 [Architecture and judge Q&A](JUDGE_DEMO_GUIDE.md) · [Separate scale and Compose exercises](DEMO_COMMANDS.md) · [Back to Fulcrum](../README.md)

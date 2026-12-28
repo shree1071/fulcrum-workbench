@@ -20,13 +20,17 @@
 
 ## Live demo for judges
 
+**[Set up another Windows PC and copy the Codex prompt](docs/WINDOWS_DEMO.md)**
+
+From the cloned repository, run `.\hack\windows-demo.ps1 setup` once. Run `.\hack\windows-demo.ps1 workbench` and `.\hack\windows-demo.ps1 forward` in separate terminals, then `.\hack\windows-demo.ps1 status` in a third.
+
 **[Presenter script and evidence checklist](docs/JUDGE_LIVE_DEMO.md)** · [One-minute version](docs/JUDGE_LIVE_DEMO.md#one-minute-version) · [Architecture and Q&A](docs/JUDGE_DEMO_GUIDE.md) · [Lab setup](#kubernetes-on-docker-desktop)
 
 > A shopper sees a 500 error even though the frontend is running. We’ll trace the request to the currency service, follow the monitoring alert into Fulcrum and reload the same page after recovery.
 
 The [Chaos Mesh experiment](deploy/online-boutique-chaos/chaos-mesh/experiments/07-currency-pod-failure.yaml) makes all `app=currencyservice` pods in `boutique` unavailable for up to five minutes. The frontend needs the list of currencies to render the store. When that call fails, it can return HTTP 500 even while its own pod stays ready.
 
-Run PowerShell from the repository root in the dedicated `kind-fulcrum-test` lab. Open [Incidents](http://127.0.0.1:8080/?workspace=investigations), [Grafana](http://127.0.0.1:3001/alerting/list) and the [store](http://127.0.0.1:8081/). Both local ports `8081` and `8082` must forward to the same frontend. **Recovery clears all five supported Chaos Mesh experiment types in `boutique` and restarts `currencyservice`.**
+Run PowerShell from the repository root in the dedicated `kind-fulcrum-test` lab. Open [Incidents](http://127.0.0.1:8080/?workspace=investigations), [Grafana](http://127.0.0.1:3001/alerting/list) and the [store](http://127.0.0.1:8081/). Both local ports `8081` and `8082` must forward to the same frontend. The wrapper removes only the named currency PodChaos. The lower-level `inject.ps1 recover` clears experiments labeled `chaos.fulcrum.dev/suite=true` in `boutique`.
 
 **Start the outage and follow the alert**
 
@@ -51,7 +55,7 @@ Both PowerShell entry points publish to the local Workbench’s `ui/dist/boutiqu
 .\hack\demo-real-attack.ps1 recover
 ```
 
-Show the rollout finishing, ready currency replicas, both HTTP 200 responses and the reloaded catalogue. A completed investigation alone cannot prove recovery. Grafana may send its resolved notification later.
+The script checks both ports immediately after requesting fault removal. Two consecutive rounds of HTTP 200 confirm recovery. If both ports still return server errors after five seconds, the script requests one `currencyservice` restart. The terminal reports elapsed time. Reload the catalogue to confirm the user experience. Pod termination and Grafana resolution can finish later.
 
 Chaos Mesh took about 15–20 seconds to affect the storefront in an earlier rehearsal. Timing varies. For a longer demo, run `.\hack\demo-real-attack.ps1 attack -GrafanaOnly` to skip the direct trigger and wait up to 90 seconds for an independent webhook. [See the recorded timeline](docs/JUDGE_LIVE_DEMO.md#what-happened-in-rehearsal) or [diagnose missing alerts](docs/JUDGE_LIVE_DEMO.md#if-something-goes-wrong).
 

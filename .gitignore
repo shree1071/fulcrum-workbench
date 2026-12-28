@@ -8,6 +8,7 @@
 /dist/
 ui/node_modules/
 ui/dist/
+ui/tsconfig.tsbuildinfo
 .env
 *.pem
 .github-app.pem

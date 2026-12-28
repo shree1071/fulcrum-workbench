@@ -1,6 +1,6 @@
 function Publish-BoutiqueNotice {
     param(
-        [ValidateSet('started', 'outage', 'recovered', 'linked')]
+        [ValidateSet('started', 'outage', 'recovering', 'recovered', 'linked')]
         [string]$Phase,
         [string]$RunId,
         [string]$IncidentId
@@ -18,7 +18,7 @@ function Publish-BoutiqueNotice {
         }
         if ($Phase -in @('outage', 'linked')) {
             $current = [IO.File]::ReadAllText($file) | ConvertFrom-Json -ErrorAction Stop
-            if ($current.runId -ne $RunId -or $current.phase -eq 'recovered') { return }
+            if ($current.runId -ne $RunId -or $current.phase -in @('recovering', 'recovered')) { return }
             if ($Phase -eq 'linked') {
                 if ($current.phase -ne 'outage') { return }
                 $notice.phase = 'outage'

@@ -119,20 +119,5 @@ if ($Action -eq 'attack') {
     exit 0
 }
 
-Write-Host '==> Clearing Chaos Mesh and restoring currencyservice...' -ForegroundColor Cyan
-& $injectScript recover -Context $Context
-if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "Chaos Mesh recovery failed with exit code $LASTEXITCODE" }
-
-$deadline = [DateTimeOffset]::UtcNow.AddSeconds(45)
-$codes = @{}
-do {
-    $codes = Get-StorefrontStatuses
-    $healthy = @($storefronts | Where-Object { $codes[$_] -ne 200 }).Count -eq 0
-    if ($healthy) { break }
-    Start-Sleep -Seconds 2
-} while ([DateTimeOffset]::UtcNow -lt $deadline)
-
-foreach ($url in $storefronts) { Write-Host "    $url -> HTTP $($codes[$url])" }
-if (-not $healthy) { throw 'Recovery command finished, but both storefronts did not return HTTP 200.' }
-$list = Invoke-RestMethod -Uri "$Workbench/api/incidents" -TimeoutSec 8
-Write-Host "==> Storefront recovered. Fulcrum retains $(@($list.incidents).Count) incident record(s) for review." -ForegroundColor Green
+# The injector verifies both forwards and publishes recovery in one place.
+& $injectScript recover -Context $Context -DemoRecovery
