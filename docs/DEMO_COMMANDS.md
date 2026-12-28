@@ -83,3 +83,8 @@ FULCRUM_GRAPH_KUBE_CONTEXT=kind-fulcrum-test FULCRUM_GRAPH_NAMESPACE=boutique \
 ```
 > Drop `-offline` and export `GEMINI_API_KEY` (plus optional Slack/GitHub App vars) to run live Gemini investigations.
 
+**11. Start the 3-container Demo E-commerce Docker Compose stack**
+```bash
+docker compose -f demo-ecommerce/docker-compose.yml up -d --build --wait
+```
+
