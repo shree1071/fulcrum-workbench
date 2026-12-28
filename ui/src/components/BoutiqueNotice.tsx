@@ -1,11 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Radio } from 'lucide-react';
 
-type Notice = {
-  phase: 'started' | 'outage' | 'recovering' | 'recovered';
-  at: number;
-  incidentId?: string;
-};
+import type { BoutiqueSignal } from '../boutique';
 
 const messages = {
   started: 'Currency pod experiment started · Checking storefront',
@@ -14,31 +10,38 @@ const messages = {
   recovered: 'Storefront recovered · HTTP 200 confirmed',
 };
 
-export function BoutiqueNotice({ open }: { open: (id: string) => void }) {
-  const [notice, setNotice] = useState<Notice>();
+export function useBoutiqueNotice(enabled: boolean) {
+  const [notice, setNotice] = useState<BoutiqueSignal>();
   useEffect(() => {
     // Only the local lab serves the operator's status file.
-    if (!['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) return;
+    if (!enabled || !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) return;
     const controller = new AbortController();
     let timer: number;
     async function read() {
       try {
         const res = await fetch('/boutique-notice.json', { cache: 'no-store', signal: controller.signal });
         if (!res.ok) throw Error('Notice unavailable');
-        const next: Notice = await res.json();
+        const next: BoutiqueSignal = await res.json();
         const age = Date.now() - next.at;
         const ttl = next.phase === 'recovered' ? 30000 : next.phase === 'started' ? 90000 : 300000;
         const valid = Object.prototype.hasOwnProperty.call(messages, next.phase) && age >= 0 && age < ttl;
-        if (!controller.signal.aborted) setNotice(valid ? next : undefined);
+        if (!controller.signal.aborted) setNotice((prev) => {
+          if (!valid) return undefined;
+          return prev?.at === next.at && prev.phase === next.phase && prev.incidentId === next.incidentId ? prev : next;
+        });
       } catch {
         if (!controller.signal.aborted) setNotice(undefined);
       } finally {
-        if (!controller.signal.aborted) timer = window.setTimeout(read, 2500);
+        if (!controller.signal.aborted) timer = window.setTimeout(read, document.hidden ? 2500 : 500);
       }
     }
     void read();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, []);
+  }, [enabled]);
+  return enabled ? notice : undefined;
+}
+
+export function BoutiqueNotice({ notice, open }: { notice?: BoutiqueSignal; open: (id: string) => void }) {
   if (!notice) return null;
   const down = notice.phase === 'outage';
   const recovered = notice.phase === 'recovered';

@@ -50,7 +50,7 @@ import { LiveReportsPage } from './components/LiveReportsPage';
 import { ReportsLibrary, ExerciseArchive } from './components/ReportsLibrary';
 import { IncidentDelivery } from './components/IncidentDelivery';
 import { LiveTelemetryAtlas } from './components/LiveTelemetryAtlas';
-import { BoutiqueNotice } from './components/BoutiqueNotice';
+import { BoutiqueNotice, useBoutiqueNotice } from './components/BoutiqueNotice';
 import { OnboardingWizard } from './components/OnboardingWizard';
 import { PoliciesPage } from './components/PoliciesPage';
 import { RunbooksPage } from './components/RunbooksPage';
@@ -83,6 +83,7 @@ const TURNS_KEY = 'fulcrum.chat.turns.v1';
 export function App({ initialPage = 'landing', connector = null }: { initialPage?: Page; connector?: string | null }) {
   const {page,setPage,selectedId,setSelectedId,focusConnectorId,setFocusConnectorId,slackSubTab,setSlackSubTab,incSubTab,setIncSubTab,graphView,setGraphView,service,setService}=useWorkspaceRoute(initialPage,connector)
   const [state, setState] = useState<SystemState | null>(null);
+  const boutiqueNotice = useBoutiqueNotice(!sandbox() && (page === 'graph' || page === 'investigations'));
   const [incidents, setIncidents] = useState<IncidentRecord[]>([]);
   const [invSearch, setInvSearch] = useState('');
 
@@ -911,7 +912,7 @@ export function App({ initialPage = 'landing', connector = null }: { initialPage
                 </div>
               </div>
 
-              {!sandbox() && <BoutiqueNotice open={viewIncident} />}
+              <BoutiqueNotice notice={boutiqueNotice} open={viewIncident} />
               {!selectedId ? <IncidentInbox rows={filteredIncidents} query={invSearch} search={setInvSearch} open={viewIncident}/> : <>
               <button type="button" className="text-sm text-indigo-300 hover:underline" onClick={()=>setSelectedId(null)}>← All incidents</button>
               {!activeIncident && <p className="text-sm text-zinc-400">{state?'Incident unavailable in this workspace.':'Loading incident…'}</p>}
@@ -1051,6 +1052,7 @@ export function App({ initialPage = 'landing', connector = null }: { initialPage
                   <ServiceGraph onLogs={()=>setPage('telemetry')} view={graphView} changeView={v=>{setGraphView(v);setService('')}} requested={service}
                     onService={setService} atlas={(inputs,project)=>(
                 <LiveTelemetryAtlas
+                  notice={boutiqueNotice} openIncident={viewIncident}
                   inputs={inputs?(snap)=><div className="sg sg-inputs">
                     <section><strong>Structure</strong>{snap.services?.length} services · {snap.edges?.length} service calls<p>{state?.github_repo}</p></section>
                     <section><strong>{sandbox()?'Sample telemetry':'Workbench telemetry'}</strong>Request rate · p95 latency · errors<p>Last check {new Date(snap.checked_at).toLocaleTimeString()} · expires after 30s</p></section>

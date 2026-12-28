@@ -1,4 +1,4 @@
-import { mapFocus } from '../mapFocus';
+import { callersAtRisk, mapFocus } from '../mapFocus';
 import {
   Globe,
   Boxes,
@@ -18,7 +18,8 @@ import {
 } from 'lucide-react';
 import './atlas.css';
 import type { Graph } from '../discover';
-import { serviceId } from '../boutique';
+import { serviceId, storefrontFrame, type BoutiqueSignal } from '../boutique';
+import { BoutiqueNotice } from './BoutiqueNotice';
 import { expired, latest } from '../graphState';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { sandbox } from '../workspace';
@@ -43,6 +44,8 @@ import type {
 } from '../types';
 
 interface Props {
+  notice?: BoutiqueSignal;
+  openIncident: (id: string) => void;
   project?: Graph;
   notification: (snap: TelemetrySnapshot) => React.ReactNode;
   inputs?: (snap: TelemetrySnapshot) => React.ReactNode;
@@ -511,6 +514,8 @@ function ServiceTelemetryCard({
 }
 
 export function LiveTelemetryAtlas({
+  notice,
+  openIncident,
   project,
   notification,
   inputs,
@@ -529,14 +534,15 @@ export function LiveTelemetryAtlas({
     return () => clearInterval(timer);
   }, []);
   const stale = frame && expired(frame, now);
-  const snap = stale ? null : frame;
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const signal = autoRefresh ? notice : undefined;
+  const snap = useMemo(() => stale ? null : storefrontFrame(frame, signal), [frame, stale, signal]);
   useEffect(() => {
     onSnapshot?.(snap);
     return () => onSnapshot?.(null);
   }, [snap, onSnapshot]);
   const [faultError, setFaultError] = useState('');
   const [chaos, setChaos] = useState<BoutiqueChaosStatus | null>(null);
-  const [autoRefresh, setAutoRefresh] = useState(true);
   const [chaosBusy, setChaosBusy] = useState(false);
   const selectedService = serviceId(service);
   const setSelectedService = (name: string | null) => onService(name ?? '');
@@ -767,6 +773,7 @@ export function LiveTelemetryAtlas({
   const failingCount = services.filter((s) => s.status !== 'healthy').length;
   const research = (prompt: string, target: string) => snap && onInvestigate?.(prompt, target, snap);
   const originSvc = services.find((s) => s.is_origin)?.name || '';
+  const atRisk = callersAtRisk(services, edges, originSvc);
   useEffect(() => {
     showImpact(!!originSvc && selectedService === originSvc);
   }, [selectedService, originSvc]);
@@ -815,7 +822,8 @@ export function LiveTelemetryAtlas({
 
   const renderNodeCard = (svc: ServiceTelemetry) => {
     const isErr = isFailingStatus(svc.status) || svc.error_pct >= 5;
-    const isSlow = !isErr && isDegradedStatus(svc.status);
+    const risk = !isErr && atRisk.has(svc.name);
+    const isSlow = !isErr && (risk || isDegradedStatus(svc.status));
     const selected = selectedService === svc.name;
     const related =
       selected ||
@@ -888,8 +896,8 @@ export function LiveTelemetryAtlas({
               SPOF
             </span>
           )}
-          <span title={state} aria-label={state}>
-            {svc.is_origin ? 'Origin' : state === 'healthy' ? '' : state}
+          <span title={risk ? 'Depends on ' + originSvc : state} aria-label={risk ? 'At risk' : state}>
+            {svc.is_origin ? 'Origin' : risk ? 'At risk' : state === 'healthy' ? '' : state}
           </span>
         </div>
         <div className="atlas-metrics mt-3 grid grid-cols-[1fr_1fr_1fr_46px] items-end gap-1">
@@ -904,7 +912,8 @@ export function LiveTelemetryAtlas({
             <div
               className={`mt-0.5 font-mono text-[11px] font-semibold ${svc.error_pct >= 5 ? 'text-rose-400' : 'text-[#d0d6e0]'}`}
             >
-              {svc.error_pct.toFixed(svc.error_pct >= 10 ? 0 : 1)}%
+              {snap !== frame && svc.status === 'down' && svc.error_pct === 0
+                ? 'Pending' : svc.error_pct.toFixed(svc.error_pct >= 10 ? 0 : 1) + '%'}
             </div>
           </div>
           <div className="min-w-0">
@@ -929,6 +938,7 @@ export function LiveTelemetryAtlas({
   if (!snap || !services.length)
     return (
       <div role="status" className="linear-inset p-4 text-sm text-zinc-300">
+        <BoutiqueNotice notice={signal} open={openIncident} />
         <strong>{stale ? 'Telemetry stale · health unknown' : 'Waiting for service telemetry'}</strong>
         {frame && (
           <p>
@@ -1018,6 +1028,7 @@ export function LiveTelemetryAtlas({
           </div>
         </div>
 
+        <BoutiqueNotice notice={signal} open={openIncident} />
         {/* Summary pills + Quick Chaos Mesh Bar */}
         <div className="atlas-summary flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -1035,8 +1046,13 @@ export function LiveTelemetryAtlas({
               }`}
             >
               <span className={`h-2 w-2 rounded-full ${failingCount > 0 ? 'bg-rose-500' : 'bg-[#27a644]'}`} />
-              {failingCount > 0 ? `${failingCount} failing or slow` : 'All services healthy'}
+              {failingCount > 0 ? `${failingCount} failing or slow` : sandbox() ? 'Sample services healthy' : 'All services healthy'}
             </span>
+            {atRisk.size > 0 && (
+              <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-3 py-1 text-amber-300">
+                {atRisk.size} at risk · {[...atRisk].join(', ')}
+              </span>
+            )}
             {originSvc && (
               <button
                 className="atlas-origin"
