@@ -38,3 +38,13 @@ Verified framing, primary-source citations, presenter script (Slides 1–3), and
 >
 > At roughly **\$0.003 per incident** on Gemini 3 Flash, our wedge is simple: **small GKE teams of 10 to 100 developers without a dedicated SRE**, already running Prometheus and Slack — with zero SaaS lock-in thanks to open MCP.”
 
+---
+
+## 4. Presenter Timing & Cue Notes
+
+| Slide | Target Time | Visual Cue |
+| :--- | :---: | :--- |
+| Slide 1 (Title) | `~12 s` | Keep crisp and advance immediately |
+| Slide 2 (Overview) | `~55 s` | Point to **30% / 15%** stats, then the **yellow highlight** on the query-language quote |
+| Slide 3 (Novelty) | `~38 s` | Close on **\$0.003/incident** and **10–100 dev teams without a dedicated SRE** |
+
