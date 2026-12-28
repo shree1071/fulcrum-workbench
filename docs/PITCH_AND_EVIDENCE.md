@@ -14,3 +14,7 @@ Verified framing, primary-source citations, presenter script (Slides 1–3), and
 
 > “Picture getting paged at 2 AM during a production outage. One failing service triggers cascading alerts across the stack — and in Grafana’s **2026 Observability Survey** of over 1,300 engineers, **30%** say alert fatigue is the #1 blocker to faster incident response, and **38%** cite complexity and overhead.”
 
+### Query-Language Barrier (~10 sec)
+
+> “Worse, once you look at the alert, most engineers **don’t have the specialized skills or time to write PromQL, LogQL, and Grafana queries under pressure** — just like Grafana’s own blog points out.”
+
