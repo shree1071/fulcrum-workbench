@@ -1024,3 +1024,55 @@ func TestRequestPrefixStableWithThoughtSignature(t *testing.T) {
 		t.Fatalf("signed Opaque prefix drifted across turns:\n  turn2: %s\n  turn3: %s", b2Prefix, b3Prefix)
 	}
 }
+
+func TestFallbackKeysFailover(t *testing.T) {
+	var seenKeys []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := r.Header.Get("x-goog-api-key")
+		seenKeys = append(seenKeys, key)
+		switch key {
+		case "bad-key":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"code":403,"message":"API key not valid.","status":"PERMISSION_DENIED"}}`))
+		case "bad-req-key":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"code":400,"message":"invalid argument","status":"INVALID_ARGUMENT"}}`))
+		default:
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `data: {"candidates":[{"content":{"role":"model","parts":[{"text":"fallback-ok"}]},"finishReason":"STOP"}]}`+"\n\n")
+		}
+	}))
+	defer srv.Close()
+
+	resp, err := New(srv.URL, "gemini-2.5-flash", "bad-key", 0, "").
+		WithFallbackKeys([]string{"good-key"}).
+		Complete(context.Background(), providers.CompletionRequest{
+			Messages: []providers.Message{{Role: "user", Content: "hi"}},
+		})
+	if err != nil {
+		t.Fatalf("expected failover success, got err: %v", err)
+	}
+	if resp.Text != "fallback-ok" {
+		t.Fatalf("got text %q, want %q", resp.Text, "fallback-ok")
+	}
+	if !reflect.DeepEqual(seenKeys, []string{"bad-key", "good-key"}) {
+		t.Fatalf("seenKeys=%v, want [bad-key good-key]", seenKeys)
+	}
+	if resp.Attempts < 2 {
+		t.Fatalf("Attempts=%d, want >= 2", resp.Attempts)
+	}
+
+	seenKeys = nil
+	_, err = New(srv.URL, "gemini-2.5-flash", "bad-req-key", 0, "").
+		WithFallbackKeys([]string{"good-key"}).
+		Complete(context.Background(), providers.CompletionRequest{
+			Messages: []providers.Message{{Role: "user", Content: "hi"}},
+		})
+	if err == nil {
+		t.Fatal("expected error for 400 INVALID_ARGUMENT")
+	}
+	if !reflect.DeepEqual(seenKeys, []string{"bad-req-key"}) {
+		t.Fatalf("400 INVALID_ARGUMENT should not fail over; seenKeys=%v", seenKeys)
+	}
+}

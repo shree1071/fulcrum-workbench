@@ -251,15 +251,47 @@ func (s *Service) hasChatModelOverride() bool {
 	return s.chatModel != nil
 }
 
-func (s *Service) geminiAPIKey() string {
+func (s *Service) geminiAPIKeys() []string {
 	if s.forceOffline {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]bool)
+	add := func(raw string) {
+		for _, part := range strings.Split(raw, ",") {
+			k := strings.TrimSpace(part)
+			if k == "" || seen[k] {
+				continue
+			}
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
+	add(os.Getenv(s.geminiKeyEnv))
+	add(os.Getenv("GEMINI_API_KEYS"))
+	add(os.Getenv("GEMINI_FALLBACK_KEYS"))
+	return out
+}
+
+func (s *Service) geminiAPIKey() string {
+	keys := s.geminiAPIKeys()
+	if len(keys) == 0 {
 		return ""
 	}
-	return strings.TrimSpace(os.Getenv(s.geminiKeyEnv))
+	return keys[0]
 }
 
 func (s *Service) newLiveGeminiClient() *gemini.Client {
-	return gemini.New("", s.geminiModel, s.geminiAPIKey(), 4096, "")
+	keys := s.geminiAPIKeys()
+	primary := ""
+	var fallbacks []string
+	if len(keys) > 0 {
+		primary = keys[0]
+		if len(keys) > 1 {
+			fallbacks = keys[1:]
+		}
+	}
+	return gemini.New("", s.geminiModel, primary, 4096, "").WithFallbackKeys(fallbacks)
 }
 
 func (s *Service) buildScenarioModel(f scenarioFixture, liveMode, simulate429 bool) (providers.ModelProvider, *retryingModel) {

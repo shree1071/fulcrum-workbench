@@ -38,7 +38,8 @@ const DefaultBaseURL = "https://generativelanguage.googleapis.com"
 // Client is a Gemini (streamGenerateContent) model provider.
 type Client struct {
 	clientcore.Base
-	effort string
+	effort       string
+	fallbackKeys []string
 }
 
 // New builds a client. baseURL may be empty (defaults to DefaultBaseURL).
@@ -50,6 +51,53 @@ func New(baseURL, model, apiKey string, maxTokens int, effort string) *Client {
 		Base:   clientcore.NewBase(baseURL, DefaultBaseURL, model, apiKey, maxTokens),
 		effort: effort,
 	}
+}
+
+// WithFallbackKeys registers backup API keys tried in order when the active
+// key fails with a quota, rate-limit, auth, or temporary availability error.
+func (c *Client) WithFallbackKeys(keys []string) *Client {
+	c.fallbackKeys = append([]string(nil), keys...)
+	return c
+}
+
+func (c *Client) candidateKeys() []string {
+	var out []string
+	seen := make(map[string]bool)
+	for _, raw := range append([]string{c.APIKey}, c.fallbackKeys...) {
+		k := strings.TrimSpace(raw)
+		if k == "" || seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, k)
+	}
+	return out
+}
+
+func shouldFallbackKey(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"status 429",
+		"status 401",
+		"status 403",
+		"status 503",
+		"api_key_invalid",
+		"api key not valid",
+		"resource_exhausted",
+		"permission_denied",
+		"quota",
+		"rate limit",
+		"high demand",
+		"unavailable",
+	} {
+		if strings.Contains(s, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 var _ providers.ModelProvider = (*Client)(nil)
@@ -206,18 +254,46 @@ func (c *Client) Complete(ctx context.Context, req providers.CompletionRequest) 
 			Mode: "ANY", AllowedFunctionNames: []string{req.ToolChoice},
 		}}
 	}
-	return c.Stream(ctx, clientcore.Request{
-		Op: "streamGenerateContent",
-		// ?alt=sse switches streamGenerateContent from a JSON array to a Server-Sent
-		// Events stream: one GenerateContentResponse per data: event, ending at EOF.
-		URL:  fmt.Sprintf("%s/v1beta/models/%s:streamGenerateContent?alt=sse", c.BaseURL, c.Model),
-		Body: greq,
-		SetHeaders: func(r *http.Request) {
-			r.Header.Set("Content-Type", "application/json")
-			r.Header.Set("x-goog-api-key", c.APIKey)
-		},
-		ErrorDetail: geminiErrorDetail,
-	}, accumulate)
+	keys := c.candidateKeys()
+	if len(keys) == 0 {
+		keys = []string{c.APIKey}
+	}
+	totalAttempts := 0
+	var lastResp providers.CompletionResponse
+	var lastErr error
+	for i, key := range keys {
+		resp, err := c.Stream(ctx, clientcore.Request{
+			Op: "streamGenerateContent",
+			// ?alt=sse switches streamGenerateContent from a JSON array to a Server-Sent
+			// Events stream: one GenerateContentResponse per data: event, ending at EOF.
+			URL:  fmt.Sprintf("%s/v1beta/models/%s:streamGenerateContent?alt=sse", c.BaseURL, c.Model),
+			Body: greq,
+			SetHeaders: func(r *http.Request) {
+				r.Header.Set("Content-Type", "application/json")
+				r.Header.Set("x-goog-api-key", key)
+			},
+			ErrorDetail: geminiErrorDetail,
+		}, accumulate)
+		if err == nil {
+			resp.Attempts += totalAttempts
+			return resp, nil
+		}
+		att := providers.AttemptsOf(err)
+		if att == 0 {
+			att = resp.Attempts
+		}
+		if att == 0 {
+			att = 1
+		}
+		totalAttempts += att
+		lastResp = resp
+		lastErr = err
+		if i == len(keys)-1 || !shouldFallbackKey(err) || ctx.Err() != nil {
+			break
+		}
+	}
+	lastResp.Attempts = totalAttempts
+	return lastResp, providers.WithAttempts(lastErr, totalAttempts)
 }
 
 // geminiErrorDetail extracts a sanitized ": status: message" suffix from a Gemini
