@@ -62,3 +62,11 @@ for d in adservice cartservice currencyservice emailservice paymentservice recom
 done
 ```
 
+**8. Wait for rollouts and confirm all 12 deployments are `1/1` READY**
+```bash
+kubectl --context kind-fulcrum-test -n boutique rollout status deployment/frontend --timeout=180s
+kubectl --context kind-fulcrum-test -n boutique rollout status deployment/currencyservice --timeout=180s
+kubectl --context kind-fulcrum-test -n boutique rollout status deployment/paymentservice --timeout=180s
+kubectl --context kind-fulcrum-test -n boutique get deployments
+```
+
