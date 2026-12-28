@@ -1,13 +1,16 @@
 {
-  "$schema": "https://supabase.com/schemas/config/v1.json",
-  "project_id": "ui",
-  "auth": {
-    "additional_redirect_urls": ["http://127.0.0.1:8787/"],
-    "third_party": {
-      "clerk": {
-        "enabled": true,
-        "domain": "enabling-anchovy-1167.clerk.accounts.dev"
-      }
-    }
-  }
+    "$schema":  "https://supabase.com/schemas/config/v1.json",
+    "project_id":  "ui",
+    "auth":  {
+                 "additional_redirect_urls":  [
+                                                  "http://127.0.0.1:8080/",
+                                                  "http://127.0.0.1:8787/"
+                                              ],
+                 "third_party":  {
+                                     "clerk":  {
+                                                   "enabled":  true,
+                                                   "domain":  "enabling-anchovy-1167.clerk.accounts.dev"
+                                               }
+                                 }
+             }
 }
