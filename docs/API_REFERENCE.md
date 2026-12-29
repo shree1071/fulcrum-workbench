@@ -72,3 +72,13 @@ Routes registered by `NewHandler` in `internal/uiapi/http.go`. All endpoints liv
 | `POST /api/checks/{id}/run` | `handleRunCheck` | Execute a single check |
 | `POST /api/checks/{id}/toggle` | `handleToggleCheck` | Enable or disable a check |
 | `DELETE /api/checks/{id}` | `handleDeleteCheck` | Delete a check |
+
+## Telemetry, Grafana webhooks, and learning loop
+
+| Method & Path | Handler | Purpose |
+| --- | --- | --- |
+| `GET /api/telemetry` | `handleTelemetry` | Fetch current service health, edges, and recent events |
+| `GET /api/telemetry/stream` | `handleTelemetryStream` | Stream live telemetry snapshots over SSE |
+| `POST /api/webhooks/grafana` | `handleGrafanaWebhook` | Receive and correlate Grafana alert webhooks |
+| `GET /api/webhooks/grafana/status` | `handleGrafanaWebhookStatus` | Inspect webhook counters and recent routing decisions |
+| `POST /api/learning/sync` | `handleSyncLearningLoop` | Synchronize resolved incident learnings |
