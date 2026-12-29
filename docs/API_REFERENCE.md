@@ -27,3 +27,17 @@ Routes registered by `NewHandler` in `internal/uiapi/http.go`. All endpoints liv
 | `POST /api/prs/{number}/merge` | `handleMergePR` | Merge an open PR tracked by the workbench |
 | `POST /api/prs/{number}/close` | `handleClosePR` | Close an open PR tracked by the workbench |
 | `GET /api/catalog` | `handleCatalog` | List available scenarios and catalog entries |
+
+## Connectors, Composio, and MCP
+
+| Method & Path | Handler | Purpose |
+| --- | --- | --- |
+| `GET /api/connectors` | `handleConnectors` | List configured connectors and MCP servers |
+| `POST /api/connectors/connect` | `handleConnectorConnect` | Connect or update a connector |
+| `GET /api/composio/status` | `handleComposioStatus` | Inspect Composio integration status |
+| `POST /api/composio/configure` | `handleComposioConfigure` | Configure Composio settings |
+| `POST /api/composio/connect` | `handleComposioConnect` | Connect a Composio-backed integration |
+| `POST /api/mcp/connect` | `handleMCPConnect` | Register and connect an MCP server |
+| `POST /api/mcp/disconnect` | `handleMCPDisconnect` | Disconnect an MCP server |
+| `POST /api/mcp/toggle` | `handleMCPToggle` | Enable or disable an MCP server |
+| `POST /api/mcp/call` | `handleMCPCall` | Invoke a tool on a connected MCP server |
