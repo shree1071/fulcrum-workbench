@@ -12,3 +12,9 @@ Stage-ready script calibrated to **8 minutes total** across all **11 slides** of
 | Testing, Validation & Results | 8 | `1:10` | `6:40` |
 | Plan, Feasibility & Team | 9–11 | `1:20` | `8:00` |
 
+---
+
+## Slide 1 — Title (`0:00 – 0:15` · 15 sec)
+
+> “Good morning judges — we’re **Team Fulcrum**, led by Shreeharsha, presenting **PS 02, Direction 03**: **Fulcrum** — change-aware AI incident investigation on Google Cloud.”
+
