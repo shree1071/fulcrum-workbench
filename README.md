@@ -367,7 +367,7 @@ Open [the landing page](http://127.0.0.1:8080/). This is the only public Fulcrum
 4. Open **Slack preview → Research in Lory**. Check that the chat carries the service, evidence and revision. Open the report beside the chat. A live AI answer requires a configured model. Graph construction and navigation work without model calls.
 5. Review **Preview fix PR** and the proposed diff. **Merge sample PR** updates the sandbox. Check recovery and reopen the earlier incident to compare the captured evidence. Reloading resets the in-memory scenario. These actions do not post to Slack or change GitHub.
 
-See [graph walkthrough](docs/SERVICE_GRAPH.md), [data freshness](docs/GRAPH_FRESHNESS.md) and [query skills](docs/QUERY_SKILLS.md) for the underlying behavior.
+See the [documentation index](docs/README.md), [API reference](docs/API_REFERENCE.md), [graph walkthrough](docs/SERVICE_GRAPH.md), [data freshness](docs/GRAPH_FRESHNESS.md) and [query skills](docs/QUERY_SKILLS.md) for the underlying behavior.
 
 ### Docker Compose checkout test
 
