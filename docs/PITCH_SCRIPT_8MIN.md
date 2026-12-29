@@ -44,3 +44,14 @@ Stage-ready script calibrated to **8 minutes total** across all **11 slides** of
 >
 > At just **\$0.003 per incident** on Gemini 3 Flash, our wedge is clear: **small GKE teams of 10 to 100 developers with no dedicated SRE**, already on Prometheus and Slack — with zero SaaS lock-in via open MCP. *(advance to Slide 4)* Let me show you the working prototype.”
 
+---
+
+## Slides 4–11 — Checkpoints (`2:10 – 8:00`)
+
+- **Slide 4 (`2:10 – 3:10`):** Show the 9-service Live Service Map & Error Heatmap, `EV-001` cited RCA with Adversarial Verify, and the fail-closed approval bar.
+- **Slide 5 (`3:10 – 4:10`):** Walk through the live Slack Socket Mode alert card, the GitHub App fix PR, and the bundled OKF postmortem diff.
+- **Slide 6 (`4:10 – 4:50`):** Highlight the Go 1.26 single-binary rebuild, dependencies, and fallbacks (`-offline` replay, bounded 429 retries, simulation mesh).
+- **Slide 7 (`4:50 – 5:30`):** Trace the read-only dashed paths vs. the single human-approved red write path in the architecture diagram.
+- **Slide 8 (`5:30 – 6:40`):** Call out **14/14** (`gemini-3-flash-preview`), **13/14** (`gemini-2.5-flash`) vs. **16.7%** baseline, **~80%** Instant Recall token savings, and **0** unsafe mutations.
+- **Slides 9–11 (`6:40 – 8:00`):** Cover the hackathon run of show, scalability/risk mitigations, and team responsibilities (Shreeharsha, Hunain Baig, Ubaid Siraj Mujawar).
+
