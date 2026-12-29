@@ -68,3 +68,25 @@ kubectl --context kind-fulcrum-test -n chaos-mesh get pods
 kubectl --context kind-fulcrum-test get crd podchaos.chaos-mesh.org networkchaos.chaos-mesh.org stresschaos.chaos-mesh.org httpchaos.chaos-mesh.org dnschaos.chaos-mesh.org
 ```
 
+## 4. Start Dual Port-Forward & Live Workbench
+
+**Terminal 1 — Forward both `8081` and `8082` to `svc/frontend`:**
+
+```bash
+kubectl --context kind-fulcrum-test -n boutique port-forward --address 127.0.0.1 svc/frontend 8081:80 8082:80
+```
+
+**Terminal 2 — Start Fulcrum Workbench with a `chmod 600` `.env` outside git:**
+
+```bash
+export FULCRUM_GRAPH_KUBE_CONTEXT=kind-fulcrum-test
+export FULCRUM_GRAPH_NAMESPACE=boutique
+UI_DIR="$(pwd)/ui/dist"
+LAB_DIR="$(mktemp -d)" # place your chmod 600 .env here (never commit secrets)
+cd "$LAB_DIR" && /tmp/fulcrum workbench -addr 127.0.0.1:8080 -ui-dir "$UI_DIR" -model gemini-3.5-flash-lite
+```
+
+- **Model note:** Some newer Google AI Studio keys return `HTTP 404` for `gemini-2.5-flash`; pass `-model gemini-3.5-flash-lite` with no rebuild required.
+- **Slack Socket Mode:** Set `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, and `SLACK_CHANNEL` in `.env` and look for `slack socket mode connected`.
+- **GitHub App PRs:** Set `GITHUB_APP_ID`, `GITHUB_PRIVATE_KEY_PATH` (a valid local macOS path — not a Windows `D:\...` path), `GITHUB_REPO=shree1071/online-boutique-chaos`, and `GITHUB_BASE_BRANCH=main`. Without push access, GitHub write calls return `404 Not Found`.
+
