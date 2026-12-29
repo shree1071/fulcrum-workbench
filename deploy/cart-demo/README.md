@@ -51,3 +51,13 @@ The cart review workflow renders its PR body and regression test from:
 ## Incident verification labels
 
 In the UI, `demoCheck()` (`ui/src/storefrontDemo.ts`) replaces generic model confidence percentages for demo incidents with explicit evidence states: `Checking evidence`, `Gemini agreed`, `Needs review`, `Unconfirmed`, `Operator confirmed`, `Corrected`, or `Rejected`.
+
+## Script unit tests
+
+Verify the fault target, routes, and evidence checks with:
+
+```bash
+python3 -m unittest hack/test_cart_demo.py
+```
+
+Covers `test_fault_targets_only_cart_lab`, `test_routes`, and `test_evidence`.
