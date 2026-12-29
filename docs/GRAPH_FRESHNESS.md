@@ -21,3 +21,7 @@
 ## Demo acceptance check
 
 Start with [the service graph demo](SERVICE_GRAPH.md). Inspect checkout’s dependency on payment, capture a simulated payment failure in Lory, then recover. Confirm the current view shows recovery while the saved conversation retains the failure. Finally, interrupt the telemetry source in a test environment. The graph should show an aging reading and unknown current health. Reconnect and verify a new observation restores the current view.
+
+## Interpreting point-in-time checks vs Prometheus scrapes
+
+During a Chaos Mesh `pod-failure` experiment, an immediate `deployments` check (`EV-002`) can still report `currencyservice ready 1/1` seconds after `AllInjected=True` (`EV-001`), before Kubernetes readiness probes fail. Subsequent Prometheus scrapes (`EV-004`, `kube_deployment_status_replicas_unavailable{namespace="boutique"} > 0`) record the unavailable replica window. When reviewing `EV-005` (memory working set), a sharp drop after a brief bump typically marks a container restart rather than memory exhaustion.
