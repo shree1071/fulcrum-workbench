@@ -98,3 +98,7 @@ Expand the incident thread in Lory or open Slack & KB PRs. **Send to Slack** pos
 For `boutique-currency-demo` and `boutique-cart-demo` incidents, the UI builds a recorded `StorefrontMap` card (`ui/src/components/StorefrontMap.tsx`) from the incident's own `podchaos`, `deployments`, `storefront`, and `frontend_logs` tool outputs. This preserves the point-in-time failure summary even after the cluster recovers.
 
 For non-cart incidents—including `boutique-currency-demo`—the page also renders `IncidentGraph` (**Infrastructure Knowledge Graph**) right below the postmortem panel so operators can inspect the target service, upstream callers (`checkout`, `catalog`, `frontend`), correlated alerts, and live or captured topology side by side.
+
+### Pull request node behavior
+
+`IncidentGraph` only renders a right-hand `PR` node when an actual pull request is attached to the incident (`incident.pull_request`). Proposed `suggested_action` text is kept in the postmortem and investigation timeline panels rather than drawn as a synthetic `Action` node in the dependency graph.
