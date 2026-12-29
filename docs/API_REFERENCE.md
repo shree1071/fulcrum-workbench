@@ -41,3 +41,14 @@ Routes registered by `NewHandler` in `internal/uiapi/http.go`. All endpoints liv
 | `POST /api/mcp/disconnect` | `handleMCPDisconnect` | Disconnect an MCP server |
 | `POST /api/mcp/toggle` | `handleMCPToggle` | Enable or disable an MCP server |
 | `POST /api/mcp/call` | `handleMCPCall` | Invoke a tool on a connected MCP server |
+
+## Graph, observability, and chat
+
+| Method & Path | Handler | Purpose |
+| --- | --- | --- |
+| `GET /api/graph/cluster` | `handleCluster` | Read live Kubernetes deployment topology and readiness |
+| `POST /api/graph` | `handleGraph` | Analyze or reconcile an imported service graph |
+| `GET /api/observability/status` | `handleObservabilityStatus` | Check Prometheus and Grafana connectivity |
+| `POST /api/observability/configure` | `handleObservabilityConfigure` | Update observability endpoint settings |
+| `POST /api/observability/snapshot` | `handleObservabilitySnapshot` | Fetch a time-windowed Prometheus metric snapshot |
+| `POST /api/chat` | `handleChatAgent` | Run a Lory investigation or follow-up chat turn |
