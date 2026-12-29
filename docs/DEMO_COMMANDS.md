@@ -239,3 +239,17 @@ kind delete cluster --name fulcrum-test
 | Checkout Fault Endpoint | `POST http://127.0.0.1:4000/admin/fault` | Modes: `healthy`, `http_500`, `db_timeout`, `bad_config`, `crash` |
 | Optional Live Integrations | `GEMINI_API_KEY`, `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_CHANNEL`, `GITHUB_APP_ID`, `GITHUB_INSTALLATION_ID`, `GITHUB_PRIVATE_KEY_PATH`, `GITHUB_REPO` | Enable live Gemini AI, Slack Socket Mode, and GitHub App PR creation |
 | Optional Chaos Mesh CRDs | `deploy/online-boutique-chaos/chaos-mesh/experiments/` | Requires Helm + Chaos Mesh `2.7.0` on `kind-fulcrum-test` |
+
+---
+
+## Chaos Mesh `2.7.0` Real Outage Path (Alternative to Scale-to-Zero)
+
+With Chaos Mesh `2.7.0` installed on `kind-fulcrum-test` (see [MACOS_DEMO.md](MACOS_DEMO.md#3-install-chaos-mesh-270)), use the manifest from [JUDGE_LIVE_DEMO.md](JUDGE_LIVE_DEMO.md) to break `currencyservice` without changing desired replica counts:
+
+```bash
+# Attack (returns HTTP 500 on 8081 & 8082 while frontend stays 1/1 Ready)
+kubectl --context kind-fulcrum-test create -f deploy/online-boutique-chaos/chaos-mesh/experiments/07-currency-pod-failure.yaml
+
+# Recover (delete named PodChaos and wait for rollout if restarted)
+kubectl --context kind-fulcrum-test -n boutique delete podchaos online-boutique-currency-pod-failure --ignore-not-found --wait=false
+```
