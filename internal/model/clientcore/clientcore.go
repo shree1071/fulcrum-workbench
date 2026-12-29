@@ -35,11 +35,13 @@ const (
 // Base carries the configuration fields common to every provider client.
 // Provider clients embed it and add their own knobs (e.g. reasoning effort).
 type Base struct {
-	BaseURL   string
-	Model     string
-	APIKey    string
-	MaxTokens int
-	HTTP      *http.Client
+	// SingleAttempt disables transport retries for a strictly budgeted request.
+	SingleAttempt bool
+	BaseURL       string
+	Model         string
+	APIKey        string
+	MaxTokens     int
+	HTTP          *http.Client
 }
 
 // NewBase normalizes the shared constructor inputs: an empty baseURL falls

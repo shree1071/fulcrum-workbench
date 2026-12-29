@@ -85,7 +85,11 @@ func (b *Base) Stream(ctx context.Context, req Request, accumulate func(io.Reade
 	// DoWithRetry retries only connection establishment / 429 / 5xx (before
 	// the stream begins); once a 200 stream is flowing it is never retried
 	// mid-stream.
-	resp, err := httpx.DoWithRetry(streamCtx, b.HTTP, retryAttempts, newReq)
+	limit := retryAttempts
+	if b.SingleAttempt {
+		limit = 1
+	}
+	resp, err := httpx.DoWithRetry(streamCtx, b.HTTP, limit, newReq)
 	if err != nil {
 		return providers.CompletionResponse{}, providers.WithAttempts(fmt.Errorf("%s request: %w", req.Op, err), attempts)
 	}
