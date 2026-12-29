@@ -30,3 +30,17 @@ Stage-ready script calibrated to **8 minutes total** across all **11 slides** of
 >
 > Every finding comes back with **`EV-001` cited proof** in Slack or Teams. And because **15%** of engineers don’t trust autonomous AI yet, **zero writes happen without human approval** — guarded by secret redaction, ThreatCheck, a **`\$0.50` cap**, and a **SHA-256 audit ledger**. Live on **14 fault scenarios**, we hit **14/14** with **100%** grounding versus **16.7%** for a raw-log baseline.”
 
+---
+
+## Slide 3 — Novelty & Market Analysis (`1:20 – 2:10` · 50 sec)
+
+> “*(point to bar chart)* Across **9 core SRE capabilities**, **Fulcrum covers all 9** — ahead of Datadog Bits AI at 6, Aurora at 5, and Resolve AI at 4.
+>
+> Four things make it new:
+> 1. **Learning loop:** every fix PR ships a validated KB entry — repeat incidents use **~80% fewer tokens**.
+> 2. **Quote-verified evidence gate:** we’re the only tool here that checks every claim against quotes and turns weak evidence into a **data gap**, never a guess.
+> 3. **Change-to-PR:** we pin the outage to the exact commit diff and open a human-gated fix PR.
+> 4. **Tamper-evident auditing** with a SHA-256 hash chain.
+>
+> At just **\$0.003 per incident** on Gemini 3 Flash, our wedge is clear: **small GKE teams of 10 to 100 developers with no dedicated SRE**, already on Prometheus and Slack — with zero SaaS lock-in via open MCP. *(advance to Slide 4)* Let me show you the working prototype.”
+
