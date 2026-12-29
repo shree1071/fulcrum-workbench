@@ -18,3 +18,15 @@ Stage-ready script calibrated to **8 minutes total** across all **11 slides** of
 
 > “Good morning judges — we’re **Team Fulcrum**, led by Shreeharsha, presenting **PS 02, Direction 03**: **Fulcrum** — change-aware AI incident investigation on Google Cloud.”
 
+---
+
+## Slide 2 — Overview: From Incident to Mitigation (`0:15 – 1:20` · 65 sec)
+
+> “When a service breaks at 2 AM, one fault triggers a cascade of alerts across the stack. In Grafana’s **2026 Observability Survey** of **1,363 engineers**, **30%** call alert fatigue the #1 blocker to faster incident response, and **38%** cite complexity and overhead.
+>
+> Then comes the second bottleneck — as Grafana’s blog puts it, **developers don’t want to learn a whole new query language** like PromQL or LogQL just to debug an outage.
+>
+> **Fulcrum** closes both gaps. *(point to flow diagram)* When alerts fire, it coalesces them into one incident and runs a **Go 1.26** multi-agent pipeline on **Gemini** — equipped with reusable **Query Skills** for Grafana, Prometheus, and Loki, plus read-only MCP access to GKE, Git, and our runbooks.
+>
+> Every finding comes back with **`EV-001` cited proof** in Slack or Teams. And because **15%** of engineers don’t trust autonomous AI yet, **zero writes happen without human approval** — guarded by secret redaction, ThreatCheck, a **`\$0.50` cap**, and a **SHA-256 audit ledger**. Live on **14 fault scenarios**, we hit **14/14** with **100%** grounding versus **16.7%** for a raw-log baseline.”
+
