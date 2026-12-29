@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
+	"unicode/utf8"
 )
 
 // CommitPatchFile represents a single modified file and its unified diff hunk.
@@ -32,9 +34,10 @@ type CommitPatch struct {
 
 // FixFileChange describes a single file mutation committed in a code-fix PR.
 type FixFileChange struct {
-	Path    string
-	Delete  bool
-	Content []byte
+	ExpectedBaseSHA string // optional revision from which this edit was generated
+	Path            string
+	Delete          bool
+	Content         []byte
 }
 
 // ListRecentCommitsWithDiff returns up to limit recent non-Fulcrum commits on
@@ -146,55 +149,53 @@ func (c *Client) OpenCodeFixPR(ctx context.Context, repo, baseBranch, headBranch
 		baseBranch = "main"
 	}
 
-	var ref struct {
-		Object struct {
-			SHA string `json:"sha"`
-		} `json:"object"`
+	// A branch response includes both the current commit and its tree. Check
+	// the revision before creating any objects, even for an all-text patch.
+	var branch struct {
+		Commit struct {
+			SHA    string
+			Commit struct{ Tree struct{ SHA string } }
+		}
 	}
-	if err := c.do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/%s/git/ref/heads/%s", owner, name, url.PathEscape(baseBranch)), nil, &ref); err != nil {
+	if err := c.do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/%s/branches/%s", owner, name, url.PathEscape(baseBranch)), nil, &branch); err != nil {
 		return "", 0, err
 	}
-	baseSHA := ref.Object.SHA
-
-	var baseCommit struct {
-		Tree struct {
-			SHA string `json:"sha"`
-		} `json:"tree"`
+	baseSHA, baseTree := branch.Commit.SHA, branch.Commit.Commit.Tree.SHA
+	if baseSHA == "" || baseTree == "" {
+		return "", 0, fmt.Errorf("missing commit or tree for branch %s", baseBranch)
 	}
-	if err := c.do(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/%s/git/commits/%s", owner, name, url.PathEscape(baseSHA)), nil, &baseCommit); err != nil {
-		return "", 0, err
-	}
-
-	type treeEntry struct {
-		Path string  `json:"path"`
-		Mode string  `json:"mode"`
-		Type string  `json:"type"`
-		SHA  *string `json:"sha"`
-	}
-	entries := make([]treeEntry, 0, len(files))
 	for _, f := range files {
-		if f.Delete {
-			entries = append(entries, treeEntry{Path: f.Path, Mode: "100644", Type: "blob", SHA: nil})
-			continue
+		if f.ExpectedBaseSHA != "" && f.ExpectedBaseSHA != baseSHA {
+			return "", 0, fmt.Errorf("base branch moved while preparing %s, retry against the current revision", f.Path)
 		}
-		var blobOut struct {
-			SHA string `json:"sha"`
-		}
-		if err := c.do(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/%s/git/blobs", owner, name), map[string]any{
-			"content":  base64.StdEncoding.EncodeToString(f.Content),
-			"encoding": "base64",
-		}, &blobOut); err != nil {
-			return "", 0, err
-		}
-		sha := blobOut.SHA
-		entries = append(entries, treeEntry{Path: f.Path, Mode: "100644", Type: "blob", SHA: &sha})
 	}
 
+	// GitHub accepts text inline in the tree. Preserve explicit null SHA for
+	// deletes and base64 uploads for bytes that JSON strings cannot represent.
+	entries := make([]map[string]any, 0, len(files))
+	for _, f := range files {
+		entry := map[string]any{"path": f.Path, "mode": "100644", "type": "blob"}
+		switch {
+		case f.Delete:
+			entry["sha"] = nil
+		case utf8.Valid(f.Content):
+			entry["content"] = string(f.Content)
+		default:
+			var blob struct{ SHA string }
+			if err := c.do(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/%s/git/blobs", owner, name), map[string]any{
+				"content": base64.StdEncoding.EncodeToString(f.Content), "encoding": "base64",
+			}, &blob); err != nil {
+				return "", 0, err
+			}
+			entry["sha"] = blob.SHA
+		}
+		entries = append(entries, entry)
+	}
 	var newTree struct {
 		SHA string `json:"sha"`
 	}
 	if err := c.do(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/%s/git/trees", owner, name), map[string]any{
-		"base_tree": baseCommit.Tree.SHA,
+		"base_tree": baseTree,
 		"tree":      entries,
 	}, &newTree); err != nil {
 		return "", 0, err
@@ -233,9 +234,14 @@ func (c *Client) OpenCodeFixPR(ctx context.Context, repo, baseBranch, headBranch
 	}
 
 	if len(labels) > 0 && pr.Number > 0 {
-		_ = c.do(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/%s/issues/%d/labels", owner, name, pr.Number), map[string]any{
-			"labels": labels,
-		}, nil)
+		// Labels are best effort. A completed PR must remain visible even if
+		// the original request ends before the label endpoint responds.
+		queued := append([]string(nil), labels...)
+		go func() {
+			labelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			_ = c.do(labelCtx, http.MethodPost, fmt.Sprintf("/repos/%s/%s/issues/%d/labels", owner, name, pr.Number), map[string]any{"labels": queued}, nil)
+		}()
 	}
 	return pr.HTMLURL, pr.Number, nil
 }
