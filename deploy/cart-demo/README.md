@@ -47,3 +47,7 @@ The cart review workflow renders its PR body and regression test from:
 
 - `internal/uiapi/templates/cart_pr.md`
 - `internal/uiapi/templates/cart_fallback_test.go.tmpl`
+
+## Incident verification labels
+
+In the UI, `demoCheck()` (`ui/src/storefrontDemo.ts`) replaces generic model confidence percentages for demo incidents with explicit evidence states: `Checking evidence`, `Gemini agreed`, `Needs review`, `Unconfirmed`, `Operator confirmed`, `Corrected`, or `Rejected`.
