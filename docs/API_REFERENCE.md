@@ -52,3 +52,23 @@ Routes registered by `NewHandler` in `internal/uiapi/http.go`. All endpoints liv
 | `POST /api/observability/configure` | `handleObservabilityConfigure` | Update observability endpoint settings |
 | `POST /api/observability/snapshot` | `handleObservabilitySnapshot` | Fetch a time-windowed Prometheus metric snapshot |
 | `POST /api/chat` | `handleChatAgent` | Run a Lory investigation or follow-up chat turn |
+
+## Evaluation, fault injection, runbooks, and checks
+
+| Method & Path | Handler | Purpose |
+| --- | --- | --- |
+| `POST /api/eval/compare` | `handleRunEval` | Run an evaluation comparison |
+| `GET /api/eval/report` | `handleGetEval` | Retrieve the latest evaluation report |
+| `GET /api/docker/status` | `handleDockerStatus` | Check Docker engine availability and containers |
+| `POST /api/docker/fault` | `handleDockerFault` | Trigger or clear a Docker fault |
+| `GET /api/chaos/status` | `handleChaosStatus` | Check lab Chaos Mesh status |
+| `POST /api/chaos/inject` | `handleChaosInject` | Inject or remove a Chaos Mesh experiment |
+| `GET /api/runbooks` | `handleListRunbooks` | List saved runbooks |
+| `POST /api/runbooks` | `handleAddRunbook` | Add a runbook entry |
+| `DELETE /api/runbooks/{id}` | `handleDeleteRunbook` | Delete a runbook entry |
+| `GET /api/checks` | `handleListChecks` | List configured checks |
+| `POST /api/checks` | `handleAddCheck` | Add a check |
+| `POST /api/checks/run-all` | `handleRunAllChecks` | Execute all enabled checks |
+| `POST /api/checks/{id}/run` | `handleRunCheck` | Execute a single check |
+| `POST /api/checks/{id}/toggle` | `handleToggleCheck` | Enable or disable a check |
+| `DELETE /api/checks/{id}` | `handleDeleteCheck` | Delete a check |
