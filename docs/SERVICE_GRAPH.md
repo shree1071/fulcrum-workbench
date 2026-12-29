@@ -92,3 +92,9 @@ The PR controls operate on the selected incident and require explicit confirmati
 Configure SLACK_BOT_TOKEN and SLACK_CHANNEL (use the Slack channel ID) for live incident threads. Configure SLACK_APP_TOKEN and Socket Mode with message subscriptions for incoming replies. Restart the workbench after changing configuration. Webhook-only notifications cannot provide an interactive thread root.
 
 Expand the incident thread in Lory or open Slack & KB PRs. **Send to Slack** posts to the linked thread. **Add local note** stays in the workbench and retains the existing KB capture behavior. Socket event retries are deduplicated for 15 minutes. This is session-local synchronization, without history backfill or edit/delete replay.
+
+## Storefront incident map vs dependency graph
+
+For `boutique-currency-demo` and `boutique-cart-demo` incidents, the UI builds a recorded `StorefrontMap` card (`ui/src/components/StorefrontMap.tsx`) from the incident's own `podchaos`, `deployments`, `storefront`, and `frontend_logs` tool outputs. This preserves the point-in-time failure summary even after the cluster recovers.
+
+For non-cart incidents—including `boutique-currency-demo`—the page also renders `IncidentGraph` (**Infrastructure Knowledge Graph**) right below the postmortem panel so operators can inspect the target service, upstream callers (`checkout`, `catalog`, `frontend`), correlated alerts, and live or captured topology side by side.
