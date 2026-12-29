@@ -1,3 +1,6 @@
+import { StorefrontMap } from './components/StorefrontMap'
+import { storefrontMap } from './incidentMap'
+import { isCartDemo, canSendDemoPR, demoCheck, isDemoCommand } from './storefrontDemo'
 import {IncidentInbox} from './components/IncidentInbox'
 import {IncidentGraph} from './components/IncidentGraph'
 import {bindProject,serviceId} from './boutique'
@@ -85,6 +88,7 @@ export function App({ initialPage = 'landing', connector = null }: { initialPage
   const [state, setState] = useState<SystemState | null>(null);
   const boutiqueNotice = useBoutiqueNotice(!sandbox() && (page === 'graph' || page === 'investigations'));
   const [incidents, setIncidents] = useState<IncidentRecord[]>([]);
+  const recentCart = incidents.find(inc => isCartDemo(inc) && Date.now() - Date.parse(inc.started_at) < 300000)
   const [invSearch, setInvSearch] = useState('');
 
   const [catalog, setCatalog] = useState<CatalogEntryView[]>([]);
@@ -291,6 +295,7 @@ export function App({ initialPage = 'landing', connector = null }: { initialPage
   }, [refreshAll]);
 
   const activeIncident = incidents.find((i) => i.id === selectedId) ?? (page==='investigations' ? null : incidents[0] ?? null);
+  const recordedMap = activeIncident && storefrontMap(activeIncident)
 
   // Poll fallback: don't rely solely on SSE — while anything is investigating
   // (incl. chat turns), re-sync every 1.5s so replies/tool calls always land.
@@ -370,7 +375,7 @@ export function App({ initialPage = 'landing', connector = null }: { initialPage
       const captured=path || (page==='dashboard' ? [...conversation].reverse().find(t=>t.path)?.path : undefined);
       const historyNote=captured&&!path?'Historical investigation evidence. Do not assume that these observations or dependencies are current.':'';
       const body=captured ? {...req,hasCapturedPath:true,document:[historyNote,investigationContext(captured),req.document].filter(Boolean).join('\n\n')} : req;
-      const result = await api.chatAgent(body,previous,controller.signal);
+      const result = await api.chatAgent(body,isDemoCommand(source,req.message) ? [] : previous,controller.signal);
       if(captured && !snapshot && !result.steps.some(s=>s.evidence_id==='EV-000')){
         result.steps=[pathEvent(captured),...result.steps];
       }
@@ -415,6 +420,10 @@ export function App({ initialPage = 'landing', connector = null }: { initialPage
     setSelectedId(inc.id)
     setResearchId(inc.id)
     setPage('dashboard')
+    if (isCartDemo(inc)) {
+      setPendingResearch({id:inc.id})
+      return
+    }
     const saved=detected?.id===inc.id?detected:undefined
     const frame=saved?.snap??latestMap.current
     setPendingResearch({id:inc.id,step:step??(saved?atlasEvidence(saved.snap,inc.workload,sandbox()):undefined),path:capturedPaths.current.get(inc.id)??(frame?incidentPath(inc,frame):undefined)})
@@ -913,6 +922,12 @@ export function App({ initialPage = 'landing', connector = null }: { initialPage
               </div>
 
               <BoutiqueNotice notice={boutiqueNotice} open={viewIncident} />
+              {!selectedId && recentCart && (
+                <div role="status" className="flex flex-wrap justify-between gap-3 rounded-xl border border-amber-400/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+                  <span>Cart lookup · Port 8084 reported HTTP 500 at {new Date(recentCart.started_at).toLocaleTimeString()}</span>
+                  <button className="font-semibold underline" onClick={()=>viewIncident(recentCart.id)}>View incident</button>
+                </div>
+              )}
               {!selectedId ? <IncidentInbox rows={filteredIncidents} query={invSearch} search={setInvSearch} open={viewIncident}/> : <>
               <button type="button" className="text-sm text-indigo-300 hover:underline" onClick={()=>setSelectedId(null)}>← All incidents</button>
               {!activeIncident && <p className="text-sm text-zinc-400">{state?'Incident unavailable in this workspace.':'Loading incident…'}</p>}
@@ -924,10 +939,10 @@ export function App({ initialPage = 'landing', connector = null }: { initialPage
                         {sandbox() ? 'Demo incident' : 'Incident'} · {activeIncident.severity}
                       </span>
                       <span className="font-mono text-xs text-[#8a8f98]">
-                        {activeIncident.namespace}/{activeIncident.workload}
+                        {isCartDemo(activeIncident) ? activeIncident.workload : activeIncident.namespace + '/' + activeIncident.workload}
                       </span>
                       <span className="rounded-full border border-[#23252a] bg-[#141519] px-2 py-0.5 font-mono text-[11px] text-[#d0d6e0]">
-                        {activeIncident.status === 'completed' ? Math.round(activeIncident.confidence * 100) + '% confidence' : activeIncident.id}
+                        {demoCheck(activeIncident) ?? (activeIncident.status === 'completed' ? Math.round(activeIncident.confidence * 100) + '% confidence' : activeIncident.id)}
                       </span>
                     </div>
                     <div className="mt-1 break-words text-sm font-medium text-[#f7f8f8]">{activeIncident.title}</div>
@@ -940,6 +955,10 @@ export function App({ initialPage = 'landing', connector = null }: { initialPage
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <button className="linear-btn-primary px-4 py-2 text-xs" disabled={busy} onClick={()=>research(activeIncident)}>Research issue</button>
+                    {!sandbox() && canSendDemoPR(activeIncident) && (
+                      <button className="linear-btn-secondary px-3 py-2 text-xs" disabled={busy}
+                        onClick={()=>void wrapAction(()=>api.sendIncidentPR(activeIncident.id))}>Send PR</button>
+                    )}
                     <button className="linear-btn-secondary px-3 py-2 text-xs" onClick={()=>{setRunbookIncident(activeIncident);setPage('runbooks')}}>Open runbook</button>
                     {activeIncident.actions.find((a) => a.status === 'pending') && (
                       <button
@@ -968,9 +987,11 @@ export function App({ initialPage = 'landing', connector = null }: { initialPage
                   </div>
                 </div>
 
-              <PostmortemPanel key={`pm-${activeIncident.id}`} incident={activeIncident} defaultOpen />
+              {recordedMap && <StorefrontMap map={recordedMap} />}
+              <PostmortemPanel key={`pm-${activeIncident.id}`} incident={activeIncident} defaultOpen={!recordedMap} />
 
-              {activeIncident&&(()=>{
+              {!isCartDemo(activeIncident) && <>
+              {activeIncident && (()=>{
                 const saved=history.get(activeIncident.id)?.path??capturedPaths.current.get(activeIncident.id)
                 const trace=saved??(incidentFrame?incidentPath(activeIncident,incidentFrame):undefined)
                 return <IncidentGraph key={activeIncident.id} inc={activeIncident} trace={trace} captured={!!saved}/>
@@ -986,6 +1007,7 @@ export function App({ initialPage = 'landing', connector = null }: { initialPage
                   setPage('graph')
                 }}>Open service map →</button>
               </div>
+              </>}
 
               <details className="rounded-xl border border-white/10 p-4">
                 <summary className="cursor-pointer text-sm font-medium text-zinc-300">Investigation timeline and evidence review ({activeIncident.steps.length} steps)</summary>

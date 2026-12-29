@@ -5,7 +5,6 @@ import {
   GitCommitHorizontal,
   GitPullRequest,
   Network,
-  Layers,
   ChevronDown,
 } from 'lucide-react';
 import type { IncidentRecord } from '../types';
@@ -106,15 +105,12 @@ export function IncidentGraph({
     dashed: true,
   });
   addLine('M270 42 H378', 324, 42, caller ? 'called by' : 'source');
-  const action = !!(pr || cause?.suggested_action);
-  if (action) {
+  if (pr) {
     nodes.push({
-      kind: pr ? 'PR' : 'Action',
-      label: pr ? '#' + pr.number + ' · ' + pr.state : cause?.suggested_action?.split(' and verify ')[0].replace('Restore the previous ', 'Restore ') || '',
-      detail: pr
-        ? [pr.title, pr.state, pr.live_forge ? 'GitHub' : 'Sample PR'].join(' · ')
-        : cause!.suggested_action!,
-      tone: pr?.state === 'merged' ? 'healthy' : pr?.state === 'closed' ? 'unknown' : 'investigating',
+      kind: 'PR',
+      label: '#' + pr.number + ' · ' + pr.state,
+      detail: [pr.title, pr.state, pr.live_forge ? 'GitHub' : 'Sample PR'].join(' · '),
+      tone: pr.state === 'merged' ? 'healthy' : pr.state === 'closed' ? 'unknown' : 'investigating',
       x: width - 155,
       y: 42,
     });
@@ -122,7 +118,7 @@ export function IncidentGraph({
       'M' + (width - 155) + ' 63 V178 H270',
       670,
       178,
-      pr?.state === 'merged' ? 'merged change' : pr?.state === 'closed' ? 'closed PR' : 'proposed fix',
+      pr.state === 'merged' ? 'merged change' : pr.state === 'closed' ? 'closed PR' : 'proposed fix',
       true,
     );
   }
@@ -220,9 +216,7 @@ export function IncidentGraph({
                     ? GitCommitHorizontal
                     : n.kind === 'PR'
                       ? GitPullRequest
-                      : n.kind === 'Action'
-                        ? Layers
-                        : Activity;
+                      : Activity;
             return (
               <button
                 key={id}
