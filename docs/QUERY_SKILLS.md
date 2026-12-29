@@ -17,3 +17,11 @@ Open **Skills**, select a guide and send the command. The guide opens locally wi
 Edit `internal/uiapi/query_skills.json` and rebuild both the Go binary and UI. Use patterns supported by both Go and JavaScript. Keep examples generic and free of credentials. The catalog grants no connector access.
 
 References include [Prometheus query functions](https://prometheus.io/docs/prometheus/latest/querying/functions/) and [Loki query best practices](https://grafana.com/docs/loki/latest/query/bp-query/).
+
+## Live metric snapshots attached by chat research
+
+When researching an incident against a reachable Prometheus server, `internal/uiapi/chat_agent.go` attaches three 60-minute snapshots (`EV-004`–`EV-006`):
+
+- **Unavailable Replicas (`boutique`):** `kube_deployment_status_replicas_unavailable{namespace="boutique"} > 0`
+- **Memory Working Set by Service (MiB):** `sum by (pod) (container_memory_working_set_bytes{namespace="boutique",container!="",container!="POD"}) / 1048576`
+- **Network Receive by Pod (bytes/s):** `sum by (pod) (rate(container_network_receive_bytes_total{namespace="boutique"}[2m]))`
