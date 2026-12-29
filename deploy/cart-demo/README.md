@@ -40,3 +40,10 @@ kube_deployment_status_replicas_available{namespace="boutique-cart-demo",deploym
 ```
 
 The currency exercise keeps its original namespace, port forwards and `demo-real-attack` commands. Run only one exercise at a time when using the original storefront as the healthy comparison.
+
+## Pull request templates
+
+The cart review workflow renders its PR body and regression test from:
+
+- `internal/uiapi/templates/cart_pr.md`
+- `internal/uiapi/templates/cart_fallback_test.go.tmpl`
