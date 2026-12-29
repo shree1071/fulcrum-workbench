@@ -444,6 +444,17 @@ func (s *Service) handleSocketInteractive(ctx context.Context, botToken string, 
 			reply(fmt.Sprintf("🔕 Silenced by @%s for `%s`.", actor, win))
 		}
 
+	case "fulcrum_send_currency_pr", "fulcrum_send_cart_pr":
+		rec, ok := s.GetIncident(act.Value)
+		if !ok || !demoID(rec.ScenarioID) {
+			return
+		}
+		updated, err := s.SendIncidentPRToGitHub(ctx, rec.ID, "slack:"+actor)
+		if err != nil {
+			reply(err.Error())
+			return
+		}
+		reply(updated.PullRequest.Title + " " + updated.PullRequest.URL)
 	case "fulcrum_open_merge_pr":
 		reply(fmt.Sprintf("🛠️ @%s triggered automated fix PR & merge via *app/fulcrum-sre*…", actor))
 		s.handleSlackOpenAndMerge(ctx, botToken, ch, ts, act.Value, actor, true)
@@ -453,6 +464,11 @@ func (s *Service) handleSocketInteractive(ctx context.Context, botToken string, 
 		var incPtr *IncidentRecord
 		if r, ok := s.GetIncident(incID); ok {
 			incPtr = r
+		}
+		if incPtr != nil && demoID(incPtr.ScenarioID) {
+			brief, _ := incidentBrief(incPtr, "podchaos deployments storefront frontend_logs")
+			reply(brief)
+			return
 		}
 		ans := s.AnswerSlackQuestion(ctx, "Summarize root cause, failing pods, and exact Grafana impact for this incident.", incPtr)
 		reply(fmt.Sprintf("🔎 *Lory diagnosis* (requested by @%s):\n%s", actor, ans))
@@ -492,6 +508,14 @@ func buildIncidentSlackBlocksWithGrafana(rec *IncidentRecord, grafBase string) [
 		impact = fmt.Sprintf("💥 *Impact:* `GET http://127.0.0.1:8081/` is returning *HTTP 500* (`could not retrieve currencies` / gRPC `Unavailable`).\n🔎 *Suspected dependency:* `%s` — checking replica readiness, pod restarts & live Grafana panels.", wl)
 	}
 
+	prAction, prLabel := "fulcrum_open_merge_pr", "🛠️ Open & Merge Fix PR"
+	if rec.ScenarioID == cartDemoID {
+		prAction, prLabel = "fulcrum_send_cart_pr", "Open cart fallback PR"
+		impact = "The isolated storefront on port 8084 returned HTTP 500. Checking cart readiness, frontend logs and Prometheus."
+	} else if rec.ScenarioID == currencyDemoID {
+		prAction, prLabel = "fulcrum_send_currency_pr", "Open currency fallback PR"
+		impact = "The homepage probe reported HTTP 500. Checking the currency experiment, deployment readiness and the current storefront response."
+	}
 	return []any{
 		map[string]any{
 			"type": "header",
@@ -516,9 +540,9 @@ func buildIncidentSlackBlocksWithGrafana(rec *IncidentRecord, grafBase string) [
 				{
 					"type":      "button",
 					"style":     "primary",
-					"action_id": "fulcrum_open_merge_pr",
+					"action_id": prAction,
 					"value":     rec.ID,
-					"text":      map[string]any{"type": "plain_text", "text": "🛠️ Open & Merge Fix PR", "emoji": true},
+					"text":      map[string]any{"type": "plain_text", "text": prLabel, "emoji": true},
 				},
 				{
 					"type":      "button",
@@ -732,8 +756,13 @@ func (s *Service) handleSlackOpenAndMerge(ctx context.Context, botToken, ch, thr
 		s.postSlackReply(ctx, botToken, map[string]any{"channel": ch, "thread_ts": threadTS, "text": "⚠️ No open PR found — say `open a pr and merge it` to create & merge one."})
 		return
 	}
-	if _, err := s.MergePR(ctx, prNum, "slack:"+user); err != nil {
+	merged, err := s.MergePR(ctx, prNum, "slack:"+user)
+	if err != nil {
 		s.postSlackReply(ctx, botToken, map[string]any{"channel": ch, "thread_ts": threadTS, "text": fmt.Sprintf("⚠️ Failed to merge PR #%d: %s", prNum, err.Error())})
+		return
+	}
+	if merged != nil && merged.ScenarioID == cartDemoID {
+		s.postSlackReply(ctx, botToken, map[string]any{"channel": ch, "thread_ts": threadTS, "text": "Cart PR merged. Run demo-cart recover to remove the cart fault. " + prURL})
 		return
 	}
 	s.postSlackReply(ctx, botToken, map[string]any{

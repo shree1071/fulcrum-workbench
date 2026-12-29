@@ -52,6 +52,7 @@ type Options struct {
 // Service coordinates fulcrum investigations, approvals, Slack card mirroring,
 // OKF KB PR curation, and baseline comparison evaluation for the UI.
 type Service struct {
+	prMu           sync.Mutex
 	workDir        string
 	kbDir          string
 	geminiModel    string
@@ -361,6 +362,7 @@ func (s *Service) State() SystemState {
 		specs = append(specs, f.Spec)
 	}
 	return SystemState{
+		CartDemo:              configured && os.Getenv("FULCRUM_GRAPH_KUBE_CONTEXT") == labContext && os.Getenv("FULCRUM_GRAPH_NAMESPACE") == "boutique",
 		Mode:                  mode,
 		GeminiConfigured:      configured,
 		GeminiModel:           s.geminiModel,
@@ -421,6 +423,14 @@ func (s *Service) TriggerInvestigation(ctx context.Context, req TriggerRequest) 
 	if sim429 && !liveMode {
 		mode = "simulated_429"
 	}
+	if !ok && liveMode && !sim429 && !req.InjectMissingLog && (currencyDemoTrigger(req) || cartDemoTrigger(req)) {
+		fixture.Spec.ID = currencyDemoID
+		if cartDemoTrigger(req) {
+			fixture.Spec.ID = cartDemoID
+		}
+		fixture.Spec.Environment = "lab"
+		fixture.Spec.Category = "dependency-outage"
+	}
 	triggerKey := fmt.Sprintf("%s/%s:%s", fixture.Spec.Namespace, fixture.Spec.Workload, fixture.Spec.AlertName)
 	coalesced := append([]string(nil), fixture.Spec.CoalescedAlerts...)
 	coalesced = append(coalesced, req.ExtraAlerts...)
@@ -471,6 +481,9 @@ func (s *Service) TriggerInvestigation(ctx context.Context, req TriggerRequest) 
 			"",
 			"Open *Fulcrum → Incidents* for live charts & postmortem, or reply `@fulcrum open a pr and merge it` to remediate.",
 		}, "\n")
+	}
+	if demoID(rec.ScenarioID) {
+		alertText = fmt.Sprintf("Storefront probe reported HTTP 500. Checking %s/%s for %s. Reply in this thread with send pr to request a review.", rec.Namespace, rec.Workload, rec.ID)
 	}
 	alertBlocks := buildIncidentSlackBlocksWithGrafana(rec, grafBase)
 	rec.SlackCard = &SlackCardState{
@@ -617,7 +630,17 @@ func (s *Service) runInvestigation(ctx context.Context, incID string, f scenario
 		At:                 started,
 	}
 
-	err := li.Investigate(ctx, invReq)
+	var err error
+	if demoID(f.Spec.ID) {
+		result := s.investigateDemo(ctx, f.Spec.ID, li.OnToolResult)
+		result.Resource = invReq.Workload
+		result.Resource.Kind = "Deployment"
+		result.AlertResource = result.Resource
+		result.AlertName, result.Severity, result.Environment = invReq.Title, invReq.Severity, invReq.Environment
+		finalInv = &result
+	} else {
+		err = li.Investigate(ctx, invReq)
+	}
 	elapsedMs := time.Since(started).Milliseconds()
 	retries := 0
 	if retryWrap != nil {
@@ -696,18 +719,20 @@ func (s *Service) runInvestigation(ctx context.Context, incID string, f scenario
 
 	// Curate OKF KB PR (if novel & passes quality bar).
 	var prView *PullRequestView
-	if ref, cerr := s.curator.Curate(ctx, inv); cerr != nil {
-		inv.CurateError = redact.Secrets(cerr.Error())
-	} else if ref.URL != "" {
-		inv.CuratedURL = ref.URL
-		if pr, ok := s.forge.GetByURL(ref.URL); ok {
-			prView = pr
-			s.mu.Lock()
-			s.prToInc[pr.Number] = incID
-			s.mu.Unlock()
+	if !demoID(f.Spec.ID) {
+		if ref, cerr := s.curator.Curate(ctx, inv); cerr != nil {
+			inv.CurateError = redact.Secrets(cerr.Error())
+		} else if ref.URL != "" {
+			inv.CuratedURL = ref.URL
+			if pr, ok := s.forge.GetByURL(ref.URL); ok {
+				prView = pr
+				s.mu.Lock()
+				s.prToInc[pr.Number] = incID
+				s.mu.Unlock()
+			}
 		}
-	}
 
+	}
 	// Record outcome open in ledger so feedback / silence / recurrence work identically to prod.
 	resolvable := true
 	_ = s.ledger.Open(outcome.Event{
@@ -770,7 +795,7 @@ func (s *Service) runInvestigation(ctx context.Context, incID string, f scenario
 		OutputTokens:      inv.Usage.OutputTokens,
 		CachedInputTokens: inv.Usage.CachedInputTokens,
 		CostUSD:           costUSD,
-		Priced:            true,
+		Priced:            !demoID(f.Spec.ID) || inv.Usage.InputTokens > 0,
 	}
 	rec.Retries = retries
 	rec.Actions = actionViews
@@ -1165,7 +1190,9 @@ func (s *Service) MergePR(ctx context.Context, prNumber int, reviewer string) (*
 	s.mu.RLock()
 	incID := s.prToInc[prNumber]
 	var existingPR *PullRequestView
+	cartPR := false
 	if rec, ok := s.incidents[incID]; ok && rec.PullRequest != nil {
+		cartPR = rec.ScenarioID == cartDemoID
 		cp := *rec.PullRequest
 		existingPR = &cp
 	}
@@ -1194,6 +1221,10 @@ func (s *Service) MergePR(ctx context.Context, prNumber int, reviewer string) (*
 
 		var threadRoot, threadChan string
 		var incSnap *IncidentRecord
+		mergeText := fmt.Sprintf("✅ Fix PR #%d approved & merged by %s! Restoring affected Online Boutique services & updating Learning Loop KB.", pr.Number, reviewer)
+		if cartPR {
+			mergeText = fmt.Sprintf("Cart PR #%d merged by %s. Deployment is separate. Run demo-cart recover to remove the lab fault.", pr.Number, reviewer)
+		}
 		s.mu.Lock()
 		if rec, ok := s.incidents[incID]; ok {
 			rec.PullRequest = pr
@@ -1209,7 +1240,7 @@ func (s *Service) MergePR(ctx context.Context, prNumber int, reviewer string) (*
 					ID:        newRandID("msg"),
 					Author:    "Fulcrum",
 					Role:      "fulcrum",
-					Text:      fmt.Sprintf("✅ Fix PR #%d approved & merged by %s! Restoring affected Online Boutique services & updating Learning Loop KB.", pr.Number, reviewer),
+					Text:      mergeText,
 					Timestamp: time.Now().UTC().Format(time.RFC3339),
 				})
 			}
@@ -1224,9 +1255,14 @@ func (s *Service) MergePR(ctx context.Context, prNumber int, reviewer string) (*
 		s.mu.Unlock()
 
 		s.recordMergedPRInCatalog(ctx, incSnap, pr, reviewer)
-		_, _ = RecoverDockerEcommerce(ctx)
+		if !cartPR {
+			_, _ = RecoverDockerEcommerce(ctx)
+		}
 		if s.liveNotifier != nil {
 			msg := fmt.Sprintf("✅ Fix PR #%d merged on `%s` (by %s) — restoring affected Online Boutique services.", pr.Number, repo, reviewer)
+			if cartPR {
+				msg = mergeText
+			}
 			if tn, ok := s.liveNotifier.(providers.ThreadNotifier); ok && threadRoot != "" && threadChan != "" {
 				_ = tn.ReplyInThread(ctx, threadRoot, threadChan, msg)
 			} else if ln, ok := s.liveNotifier.(providers.LineNotifier); ok {

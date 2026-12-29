@@ -16,7 +16,11 @@ func incidentBrief(rec *IncidentRecord, question string) (string, []ToolEvent) {
 		fmt.Fprintf(&b, "Investigation error: %s\n\n", rec.APIError)
 	}
 	for _, h := range rec.RootCauses {
-		fmt.Fprintf(&b, "### Hypothesis (%.0f%% confidence)\n%s\n\n", 100*h.Confidence, h.Summary)
+		if demoID(rec.ScenarioID) {
+			fmt.Fprintf(&b, "### Hypothesis\n%s\n\n", h.Summary)
+		} else {
+			fmt.Fprintf(&b, "### Hypothesis (%.0f%% confidence)\n%s\n\n", 100*h.Confidence, h.Summary)
+		}
 		if h.SuggestedAction != "" {
 			fmt.Fprintf(&b, "**Next check** %s\n\n", h.SuggestedAction)
 		}

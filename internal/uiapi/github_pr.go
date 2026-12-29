@@ -10,6 +10,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/shree1071/fulcrum/internal/curator"
@@ -108,6 +109,9 @@ func (s *Service) liveGitHubWhatChanged(ctx context.Context) string {
 // produces a real code fix + OKF KB entry, verifies everything through
 // threatcheck + kbvalidate, and opens a CodeRabbit-style Pull Request.
 func (s *Service) SendIncidentPRToGitHub(ctx context.Context, incID, actor string) (*IncidentRecord, error) {
+	started := time.Now()
+	s.prMu.Lock()
+	defer s.prMu.Unlock()
 	actor = nonEmpty(strings.TrimSpace(actor), "oncall-sre")
 
 	s.mu.Lock()
@@ -121,7 +125,7 @@ func (s *Service) SendIncidentPRToGitHub(ctx context.Context, incID, actor strin
 				r := s.incidents[id]
 				if r != nil && strings.EqualFold(r.Namespace, preferredNS) && (r.PullRequest == nil || r.PullRequest.State != "merged") {
 					incID = id
-					if r.Confidence >= 0.5 {
+					if r.ScenarioID == currencyDemoID || r.Confidence >= 0.5 {
 						break
 					}
 				}
@@ -164,6 +168,20 @@ func (s *Service) SendIncidentPRToGitHub(ctx context.Context, incID, actor strin
 		return nil, fmt.Errorf("live GitHub forge is not configured (set GITHUB_APP_ID + .pem or GITHUB_TOKEN, and GITHUB_REPO)")
 	}
 
+	currency := snap.Namespace == "boutique" && (snap.Workload == "currencyservice" || strings.HasPrefix(snap.Workload, "currencyservice-"))
+	cart := snap.Namespace == cartNS
+	demo := currency || cart
+	if demo {
+		if snap.PullRequest != nil && snap.PullRequest.LiveForge {
+			return snap, nil
+		}
+		if (cart && !canSendCartPR(snap)) || (currency && !canSendCurrencyPR(snap)) {
+			return nil, fmt.Errorf("review the matching demo diagnosis in the investigation timeline before sending a PR")
+		}
+		if _, ok := forge.(codeFixForge); !ok || repo == "" {
+			return nil, fmt.Errorf("homepage fallback requires a code-fix GitHub forge")
+		}
+	}
 	hyps := make([]providers.Hypothesis, 0, len(snap.RootCauses))
 	for _, rc := range snap.RootCauses {
 		hyps = append(hyps, providers.Hypothesis{
@@ -197,7 +215,7 @@ func (s *Service) SendIncidentPRToGitHub(ctx context.Context, incID, actor strin
 	}
 
 	conf := snap.Confidence
-	if conf <= 0 {
+	if conf <= 0 && !demo {
 		conf = 0.85
 	}
 	inv := providers.Investigation{
@@ -248,19 +266,64 @@ func (s *Service) SendIncidentPRToGitHub(ctx context.Context, incID, actor strin
 	var prMarkdown = renderedKB
 
 	labels := []string{"fulcrum", "triggered"}
-	if len(warnings) == 0 {
+	if demo {
+		entryPath = "incidents/" + snap.ID + ".md"
+	}
+	if !demo && len(warnings) == 0 {
 		labels = append(labels, "ready-to-merge")
 	}
 
 	// If the configured forge supports commit-diff inspection & atomic code fixes,
 	// inspect the repo diff, build actual code/config fixes, and open a CodeRabbit-style PR.
 	if fx, ok := forge.(codeFixForge); ok && repo != "" {
-		baseBranch, _, err := fx.DefaultBranch(ctx, repo)
-		if err != nil || baseBranch == "" {
-			baseBranch = "main"
+		baseBranch, sha, err := fx.DefaultBranch(ctx, repo)
+		var fixFiles []ghforge.FixFileChange
+		var fileSummaries []prFileSummary
+		var culprit *ghforge.CommitPatch
+		if demo {
+			if err != nil {
+				return nil, fmt.Errorf("read Boutique revision: %w", err)
+			}
+			if baseBranch == "" || sha == "" {
+				return nil, fmt.Errorf("missing Boutique base revision")
+			}
+			testPath, testBody, patch := currencyTestPath, currencyFallbackTest, currencyHomepage
+			if cart {
+				testPath, testBody, patch = cartTestPath, cartFallbackTest, cartHomepage
+			}
+			// Both reads target the same immutable commit.
+			var reads sync.WaitGroup
+			var exists bool
+			var checkErr error
+			reads.Go(func() { _, exists, checkErr = fx.FileBlob(ctx, repo, sha, testPath) })
+			source, found, readErr := fx.FileBlob(ctx, repo, sha, homepagePath)
+			reads.Wait()
+			if readErr != nil {
+				return nil, fmt.Errorf("read Boutique homepage: %w", readErr)
+			}
+			if !found {
+				return nil, fmt.Errorf("missing %s", homepagePath)
+			}
+			patched, patchErr := patch(source)
+			if patchErr != nil {
+				return nil, patchErr
+			}
+			if checkErr != nil {
+				return nil, fmt.Errorf("check existing fallback test: %w", checkErr)
+			} else if exists {
+				return nil, fmt.Errorf("review existing %s before patching", testPath)
+			}
+			fixFiles = []ghforge.FixFileChange{
+				{Path: homepagePath, Content: patched, ExpectedBaseSHA: sha},
+				{Path: testPath, Content: testBody, ExpectedBaseSHA: sha},
+			}
+		} else {
+			if err != nil || baseBranch == "" {
+				baseBranch = "main"
+			}
+			commits, _ := fx.ListRecentCommitsWithDiff(ctx, repo, 5)
+			fixFiles, fileSummaries, culprit = s.buildCodeFixesFromRepo(ctx, fx, repo, baseBranch, commits, snap)
 		}
-		commits, _ := fx.ListRecentCommitsWithDiff(ctx, repo, 5)
-		fixFiles, fileSummaries, culprit := s.buildCodeFixesFromRepo(ctx, fx, repo, baseBranch, commits, snap)
 
 		// Include the OKF incident record alongside code fixes.
 		fixFiles = append(fixFiles, ghforge.FixFileChange{
@@ -293,12 +356,31 @@ func (s *Service) SendIncidentPRToGitHub(ctx context.Context, incID, actor strin
 		headBranch := fmt.Sprintf("fulcrum/fix-%s-%d", slugify(targetSvc), now.Unix())
 		labels = append(labels, "bug", "automated-fix")
 
-		prMarkdown = buildCodeRabbitPRBody(*snap, repo, baseBranch, culprit, fileSummaries, renderedKB)
+		if cart {
+			headBranch = "fulcrum/cart-" + snap.ID
+			prTitle = "fix(frontend): keep products visible when the cart is unavailable"
+			commitMsg = prTitle + "\n\nIncident: " + snap.ID
+			prMarkdown = cartPRBody(snap, sha)
+		} else if currency {
+			headBranch = "fulcrum/currency-" + snap.ID
+			prTitle = "fix(frontend): keep the catalogue available during currency lookup failures"
+			commitMsg = prTitle + "\n\nIncident: " + snap.ID
+			prMarkdown = currencyPRBody(snap, sha)
+		} else {
+			prMarkdown = buildCodeRabbitPRBody(*snap, repo, baseBranch, culprit, fileSummaries, renderedKB)
+		}
+		writeStart := time.Now()
 		u, n, err := fx.OpenCodeFixPR(ctx, repo, baseBranch, headBranch, commitMsg, prTitle, prMarkdown, labels, fixFiles)
 		if err != nil {
 			return nil, fmt.Errorf("github OpenCodeFixPR (%s): %w", repo, err)
 		}
+		if demo && (u == "" || n <= 0) {
+			return nil, fmt.Errorf("GitHub returned an incomplete PR response")
+		}
 		prURL, prNum = u, n
+		if s.log != nil {
+			s.log.Info("GitHub PR opened", "incident_id", snap.ID, "pr_number", prNum, "prepare_ms", writeStart.Sub(started).Milliseconds(), "publish_ms", time.Since(writeStart).Milliseconds())
+		}
 	} else {
 		ref, err := forge.OpenPR(ctx, entry)
 		if err != nil {
@@ -316,6 +398,7 @@ func (s *Service) SendIncidentPRToGitHub(ctx context.Context, incID, actor strin
 		}
 	}
 
+	now = time.Now().UTC()
 	var comments []PRComment
 	if snap.PullRequest != nil {
 		comments = append(comments, snap.PullRequest.Comments...)
@@ -344,6 +427,7 @@ func (s *Service) SendIncidentPRToGitHub(ctx context.Context, incID, actor strin
 
 	var threadRoot, threadChan string
 	s.mu.Lock()
+	notifier := s.liveNotifier
 	if cur, exists := s.incidents[snap.ID]; exists {
 		cur.PullRequest = newPR
 		s.prToInc[prNum] = snap.ID
@@ -368,13 +452,19 @@ func (s *Service) SendIncidentPRToGitHub(ctx context.Context, incID, actor strin
 
 	s.audit.Record(actor, "open_github_pr", fmt.Sprintf("%s (%s/%s)", repo, snap.Namespace, snap.Workload), "opened", prURL)
 
-	if s.liveNotifier != nil {
-		msg := fmt.Sprintf("🐙 Opened live code-fix GitHub PR #%d on `%s` (requested by %s):\n%s", prNum, repo, actor, prURL)
-		if tn, ok := s.liveNotifier.(providers.ThreadNotifier); ok && threadRoot != "" && threadChan != "" {
-			_ = tn.ReplyInThread(ctx, threadRoot, threadChan, msg)
-		} else if ln, ok := s.liveNotifier.(providers.LineNotifier); ok {
-			_ = ln.DeliverLine(ctx, msg)
-		}
+	if notifier != nil {
+		// The PR exists. Slow notification delivery should not hold up the
+		// requester, subsequent PRs, or the UI update.
+		go func() {
+			notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			msg := fmt.Sprintf("🐙 Opened live code-fix GitHub PR #%d on `%s` (requested by %s):\n%s", prNum, repo, actor, prURL)
+			if tn, ok := notifier.(providers.ThreadNotifier); ok && threadRoot != "" && threadChan != "" {
+				_ = tn.ReplyInThread(notifyCtx, threadRoot, threadChan, msg)
+			} else if ln, ok := notifier.(providers.LineNotifier); ok {
+				_ = ln.DeliverLine(notifyCtx, msg)
+			}
+		}()
 	}
 
 	updated, _ := s.GetIncident(snap.ID)
@@ -442,13 +532,13 @@ func buildK8sManifestFix(ctx context.Context, fx codeFixForge, repo, baseBranch,
 		return nil, nil
 	}
 	return &ghforge.FixFileChange{
-		Path:    manifestPath,
-		Content: []byte(patched),
-	}, &prFileSummary{
-		Path:    manifestPath,
-		Kind:    "Kubernetes Fix",
-		Summary: "Hardened deployment resilience: " + strings.Join(changes, ", "),
-	}
+			Path:    manifestPath,
+			Content: []byte(patched),
+		}, &prFileSummary{
+			Path:    manifestPath,
+			Kind:    "Kubernetes Fix",
+			Summary: "Hardened deployment resilience: " + strings.Join(changes, ", "),
+		}
 }
 
 // buildCodeFixesFromRepo generates real Kubernetes manifest hardening PRs for the
@@ -698,7 +788,7 @@ func (t sendGitHubPRTool) Call(ctx context.Context, args string) (string, error)
 					r := t.svc.incidents[oid]
 					if r != nil && strings.EqualFold(r.Namespace, preferredNS) && (r.PullRequest == nil || r.PullRequest.State != "merged") {
 						id = oid
-						if r.Confidence >= 0.5 {
+						if r.ScenarioID == currencyDemoID || r.Confidence >= 0.5 {
 							break
 						}
 					}
@@ -712,7 +802,7 @@ func (t sendGitHubPRTool) Call(ctx context.Context, args string) (string, error)
 		if target == nil && id == "" {
 			target = t.svc.lastChatInc
 		}
-		if target != nil {
+		if target != nil && !demoID(target.ScenarioID) {
 			if len(target.RootCauses) > 0 {
 				target.RootCauses[0].SuggestedAction = note
 			} else {
@@ -790,7 +880,7 @@ func (t mergeGitHubPRTool) Call(ctx context.Context, args string) (string, error
 		"pr_number": in.PRNumber,
 		"state":     stateStr,
 		"pr_url":    urlStr,
-		"recovered": true,
+		"recovered": rec == nil || rec.ScenarioID != cartDemoID,
 	})
 	return string(out), nil
 }

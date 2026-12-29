@@ -271,7 +271,11 @@ func (s *Service) ProcessGrafanaWebhook(ctx context.Context, payload GrafanaWebh
 		s.mu.RLock()
 		for _, id := range s.order {
 			rec := s.incidents[id]
-			if rec == nil || (rec.PullRequest != nil && rec.PullRequest.State == "merged") || rec.Verdict == "resolved" {
+			if rec != nil && matchesCurrencyAlert(rec, ns, workload, alertName, now) {
+				bestID, bestScore, bestBreak = id, 1, "same currency experiment target"
+				break
+			}
+			if rec == nil || demoID(rec.ScenarioID) || (rec.PullRequest != nil && rec.PullRequest.State == "merged") || rec.Verdict == "resolved" {
 				continue
 			}
 			sc, br := correlationScore(workload, alertName, now, rec)

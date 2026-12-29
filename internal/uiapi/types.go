@@ -292,6 +292,7 @@ type CatalogEntryView struct {
 
 // SystemState describes the running Fulcrum workbench configuration and health.
 type SystemState struct {
+	CartDemo              bool           `json:"cart_demo"`
 	Mode                  string         `json:"mode"` // live_gemini | offline_replay
 	GeminiConfigured      bool           `json:"gemini_configured"`
 	GeminiModel           string         `json:"gemini_model"`

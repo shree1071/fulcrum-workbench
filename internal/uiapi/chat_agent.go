@@ -299,6 +299,12 @@ func (s *Service) RunChatAgent(ctx context.Context, req ChatAgentRequest) (*Chat
 			return nil, fmt.Errorf("invalid incident context")
 		}
 		req.Workload = rec.Workload
+		if demoID(rec.ScenarioID) {
+			if handled, err := s.demoChat(ctx, rec, res); handled {
+				res.DurationMs = time.Since(started).Milliseconds()
+				return res, err
+			}
+		}
 		brief, steps := incidentBrief(rec, res.Question)
 		res.Steps = steps
 		if offline {
