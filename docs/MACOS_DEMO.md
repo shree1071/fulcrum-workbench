@@ -90,3 +90,29 @@ cd "$LAB_DIR" && /tmp/fulcrum workbench -addr 127.0.0.1:8080 -ui-dir "$UI_DIR" -
 - **Slack Socket Mode:** Set `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, and `SLACK_CHANNEL` in `.env` and look for `slack socket mode connected`.
 - **GitHub App PRs:** Set `GITHUB_APP_ID`, `GITHUB_PRIVATE_KEY_PATH` (a valid local macOS path — not a Windows `D:\...` path), `GITHUB_REPO=shree1071/online-boutique-chaos`, and `GITHUB_BASE_BRANCH=main`. Without push access, GitHub write calls return `404 Not Found`.
 
+## 5. Run a Real Outage & Recovery
+
+With `8081` and `8082` both returning `HTTP 200`, apply [07-currency-pod-failure.yaml](../deploy/online-boutique-chaos/chaos-mesh/experiments/07-currency-pod-failure.yaml):
+
+```bash
+# Attack (makes app=currencyservice unavailable for up to 5m)
+kubectl --context kind-fulcrum-test create -f deploy/online-boutique-chaos/chaos-mesh/experiments/07-currency-pod-failure.yaml
+curl -sS -o /dev/null -w "8081=%{http_code}\n" http://127.0.0.1:8081/
+curl -sS -o /dev/null -w "8082=%{http_code}\n" http://127.0.0.1:8082/
+
+# Recover (delete named PodChaos, restart currencyservice once if still 500 after 5s)
+kubectl --context kind-fulcrum-test -n boutique delete podchaos online-boutique-currency-pod-failure --ignore-not-found --wait=false
+kubectl --context kind-fulcrum-test -n boutique rollout status deployment/currencyservice --timeout=120s
+```
+
+### Quick Troubleshooting
+
+| Symptom | Fix |
+| :--- | :--- |
+| `HTTP 000` on `8081` or `8082` | Restart the dual port-forward in Terminal 1 |
+| `404 Not Found` on `send_github_pr` | Verify `.github-app.pem` path exists locally and `GITHUB_REPO` is writable (default fallback `shree1071/fulcrum-sre` may 404 without access) |
+| `404` from Gemini on `gemini-2.5-flash` | Restart with `-model gemini-3.5-flash-lite` |
+| `BoutiqueNotice` banner missing | Ensure `-ui-dir` points to the rebuilt `ui/dist` containing `boutique-notice.json` |
+| `cluster_reachable: false` in `/api/chaos/status` | Confirm `helm` installed Chaos Mesh `2.7.0` on `kind-fulcrum-test` |
+
+See [JUDGE_LIVE_DEMO.md](JUDGE_LIVE_DEMO.md) for the presenter checklist and [DEMO_COMMANDS.md](DEMO_COMMANDS.md) for the 30-command runbook.
