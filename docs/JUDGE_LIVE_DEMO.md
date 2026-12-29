@@ -150,3 +150,8 @@ If HTTP checks are still running, say recovery is pending. Show the completed ch
 - **Isolated cart outage exercise:** See [deploy/cart-demo/README.md](../deploy/cart-demo/README.md) for the separate `boutique-cart-demo` namespace on port `8084` (`demo-cart attack` / `demo-cart recover`).
 
 [Architecture and judge Q&A](JUDGE_DEMO_GUIDE.md) · [Separate scale and Compose exercises](DEMO_COMMANDS.md) · [Back to Fulcrum](../README.md)
+
+## Currency demo PR templates and webhook matching
+
+- Review PRs for `boutique-currency-demo` use `internal/uiapi/templates/currency_pr.md` and `internal/uiapi/templates/currency_fallback_test.go.tmpl`.
+- `internal/uiapi/grafana_webhook.go` routes matching currency alerts back to the active currency experiment target via `matchesCurrencyAlert()` while keeping demo incidents isolated from unrelated correlation scores.
