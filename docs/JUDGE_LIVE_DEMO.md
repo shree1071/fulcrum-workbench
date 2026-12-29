@@ -143,4 +143,10 @@ The report identified PodChaos, but its automatic evidence check traced **0 of 2
 
 If HTTP checks are still running, say recovery is pending. Show the completed checks when they arrive. For a strict cutoff, label the [rehearsal results](#what-happened-in-rehearsal) as historical.
 
+## Storefront demo map, dependency graph, and cart exercise
+
+- **Recorded incident map (`StorefrontMap`):** Currency (`boutique-currency-demo`) and cart (`boutique-cart-demo`) incidents display a point-in-time `Storefront -> frontend -> dependency` card built from the incident's own recorded `podchaos`, `deployments`, `storefront`, and `frontend_logs` steps. It preserves what failed even after the lab recovers.
+- **Dependency graph (`Infrastructure Knowledge Graph`):** Non-cart incidents — including `boutique-currency-demo` — also render `IncidentGraph` alongside the recorded card so operators can inspect upstream callers (`checkout`, `catalog`, `frontend`), alerts, and correlated changes. A `PR` node appears only when an actual pull request is attached; `suggested_action` text stays in the postmortem and timeline panels instead of adding a synthetic `Action` node.
+- **Isolated cart outage exercise:** See [deploy/cart-demo/README.md](../deploy/cart-demo/README.md) for the separate `boutique-cart-demo` namespace on port `8084` (`demo-cart attack` / `demo-cart recover`).
+
 [Architecture and judge Q&A](JUDGE_DEMO_GUIDE.md) · [Separate scale and Compose exercises](DEMO_COMMANDS.md) · [Back to Fulcrum](../README.md)
