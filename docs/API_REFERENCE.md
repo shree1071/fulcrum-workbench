@@ -16,3 +16,14 @@ Routes registered by `NewHandler` in `internal/uiapi/http.go`. All endpoints liv
 | `POST /api/actions/{id}/dry-run` | `handleDryRunAction` | Preview a proposed remediation action |
 | `POST /api/actions/{id}/approve` | `handleApproveAction` | Approve a pending remediation action |
 | `POST /api/actions/{id}/reject` | `handleRejectAction` | Reject a pending remediation action |
+
+## Slack, pull requests, and catalog
+
+| Method & Path | Handler | Purpose |
+| --- | --- | --- |
+| `POST /api/slack/interact` | `handleSlackInteract` | Handle Slack interactive actions |
+| `GET /api/slack/activity` | `handleSlackActivity` | List recorded Slack activity and threads |
+| `POST /api/incidents/{id}/send-pr` | `handleSendPR` | Open a review PR for an eligible incident |
+| `POST /api/prs/{number}/merge` | `handleMergePR` | Merge an open PR tracked by the workbench |
+| `POST /api/prs/{number}/close` | `handleClosePR` | Close an open PR tracked by the workbench |
+| `GET /api/catalog` | `handleCatalog` | List available scenarios and catalog entries |
