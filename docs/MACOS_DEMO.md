@@ -26,3 +26,22 @@ npm --prefix ui ci && npm --prefix ui run build
 go build -o /tmp/fulcrum ./cmd/fulcrum
 ```
 
+## 2. Cluster Setup & Apple Silicon (`arm64`) Tuning
+
+Create the disposable `kind-fulcrum-test` cluster and apply the sibling `online-boutique-chaos` manifest:
+
+```bash
+kind create cluster --name fulcrum-test --wait 180s
+kubectl --context kind-fulcrum-test create namespace boutique
+kubectl --context kind-fulcrum-test -n boutique apply -f ../online-boutique-chaos/release/kubernetes-manifests.yaml
+```
+
+> **Apple Silicon (`arm64`) note:** Online Boutique `v0.10.7` images are `amd64`-only and run under emulation on Apple Silicon. Default `128Mi` memory limits and `1s` gRPC probes can cause `OOMKilled` or restart loops on `cartservice`, `currencyservice`, `paymentservice`, `adservice`, `emailservice`, and `recommendationservice`. Patch those six live deployments with higher limits and `5s` probe timeouts:
+
+```bash
+for d in adservice cartservice currencyservice emailservice paymentservice recommendationservice; do
+  MEM="512Mi"; [ "$d" = "adservice" ] || [ "$d" = "recommendationservice" ] && MEM="640Mi"
+  kubectl --context kind-fulcrum-test -n boutique patch deploy "$d" --type='strategic' -p "{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"server\",\"resources\":{\"limits\":{\"cpu\":\"1000m\",\"memory\":\"$MEM\"},\"requests\":{\"cpu\":\"100m\",\"memory\":\"128Mi\"}},\"livenessProbe\":{\"initialDelaySeconds\":30,\"periodSeconds\":10,\"timeoutSeconds\":5,\"failureThreshold\":6},\"readinessProbe\":{\"initialDelaySeconds\":15,\"periodSeconds\":10,\"timeoutSeconds\":5,\"failureThreshold\":6}}]}}}}"
+done
+```
+
