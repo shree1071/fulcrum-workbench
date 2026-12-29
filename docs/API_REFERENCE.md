@@ -1,0 +1,18 @@
+# Workbench API Reference
+
+Routes registered by `NewHandler` in `internal/uiapi/http.go`. All endpoints live under `/api/` and return JSON except SSE event streams.
+
+## State, events, incidents, and actions
+
+| Method & Path | Handler | Purpose |
+| --- | --- | --- |
+| `GET /api/state` | `handleState` | Current workbench mode, configuration, and health summary |
+| `GET /api/events` | `handleEvents` | Server-Sent Events stream for incident, PR, Slack, and MCP updates |
+| `GET /api/incidents` | `handleListIncidents` | List recorded incidents |
+| `POST /api/incidents/trigger` | `handleTriggerIncident` | Start an investigation from a scenario or storefront probe |
+| `GET /api/incidents/{id}` | `handleGetIncident` | Retrieve a single incident record |
+| `POST /api/incidents/{id}/diagnosis` | `handleReviewDiagnosis` | Confirm, reject, or correct a diagnosis |
+| `POST /api/incidents/{id}/followup` | `handleFollowUpIncident` | Append a follow-up question or note to an incident |
+| `POST /api/actions/{id}/dry-run` | `handleDryRunAction` | Preview a proposed remediation action |
+| `POST /api/actions/{id}/approve` | `handleApproveAction` | Approve a pending remediation action |
+| `POST /api/actions/{id}/reject` | `handleRejectAction` | Reject a pending remediation action |
