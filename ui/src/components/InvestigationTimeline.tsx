@@ -1,3 +1,4 @@
+import { demoCheck } from '../storefrontDemo'
 import {sandbox} from '../workspace'
 import { useState } from 'react';
 import {
@@ -121,13 +122,13 @@ export function InvestigationTimeline({
         </div>
 
         <div className="linear-panel p-3.5">
-          <div className="text-[11px] uppercase tracking-[0.04em] text-[#8a8f98]">Adversarial Verify</div>
+          <div className="text-[11px] uppercase tracking-[0.04em] text-[#8a8f98]">{demoCheck(incident) ? 'Dependency check' : 'Adversarial Verify'}</div>
           <div className="mt-1 text-sm font-medium text-[#f7f8f8]">
-            {Math.round(incident.confidence * 100)}% confidence
+            {demoCheck(incident) ?? (Math.round(incident.confidence * 100) + '% confidence')}
           </div>
           <div className="mt-0.5 text-xs text-[#8a8f98]">
-            Pre-verify: {Math.round(incident.pre_verify_confidence * 100)}% ·{' '}
-            {incident.verified ? 'Verified ✓' : 'Unverified'}
+            {demoCheck(incident) ? 'No adversarial review' : <>Pre-verify: {Math.round(incident.pre_verify_confidence * 100)}% ·{' '}
+            {incident.verified ? 'Verified ✓' : 'Unverified'}</>}
           </div>
         </div>
 
@@ -138,7 +139,7 @@ export function InvestigationTimeline({
               ? `${incident.grounding.traced} / ${incident.grounding.total} traced`
               : incident.verified
                 ? 'Verified in transcript'
-                : 'Pending'}
+                : demoCheck(incident) ? 'See observations' : 'Pending'}
           </div>
           <div className="mt-0.5 text-xs text-[#8a8f98]">
             {incident.recalled ? 'Instant Recall (KB hit)' : `${incident.steps.length} tool observations`}
@@ -210,7 +211,7 @@ export function InvestigationTimeline({
                   #{i + 1} {rc.summary}
                 </p>
                 <span className="shrink-0 rounded-full bg-[#27a644]/15 px-2.5 py-0.5 text-xs font-medium text-[#27a644]">
-                  {Math.round(rc.confidence * 100)}%
+                  {demoCheck(incident) ?? (Math.round(rc.confidence * 100) + '%')}
                 </span>
               </div>
 

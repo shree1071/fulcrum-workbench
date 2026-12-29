@@ -1,3 +1,4 @@
+import { canSendDemoPR } from '../storefrontDemo'
 import {QuerySkills,SkillPicker} from './QuerySkills'
 import {sandbox} from '../workspace'
 import { useLayoutEffect, useEffect, useRef, useState } from 'react';
@@ -231,6 +232,9 @@ export function ChatPage({ onStop, history,onOpen,onNew,onEdit,researching,onCre
       </details>}
       {incident&&<div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-indigo-200">
         <span className="mr-auto truncate" title={incident.id}>{incident.workload} &middot; {incident.alert_name} &middot; {incident.status}</span>
+        {!sandbox() && canSendDemoPR(incident) && (
+          <button type="button" disabled={busy} className="linear-btn-secondary px-3 py-1" onClick={onCreatePR}>Send PR</button>
+        )}
         {incident.pull_request?.live_forge && incident.pull_request?.url && (
           <a className="rounded-[6px] border border-[#27a644]/40 bg-[#27a644]/15 px-2.5 py-1 text-[#7ce39c] hover:bg-[#27a644]/25" href={incident.pull_request.url} target="_blank" rel="noreferrer">
             PR #{incident.pull_request.number} &middot; {incident.pull_request.state}

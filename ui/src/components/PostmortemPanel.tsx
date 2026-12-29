@@ -1,3 +1,4 @@
+import { demoCheck, isCartDemo } from '../storefrontDemo'
 import { useState } from 'react';
 import {
   AlertTriangle,
@@ -61,7 +62,8 @@ function buildPostmortemMarkdown(inc: IncidentRecord): string {
   lines.push(`| **Workload** | ${inc.namespace}/${inc.workload} |`);
   lines.push(`| **Severity / Environment** | ${inc.severity} / ${inc.environment} |`);
   lines.push(`| **Outcome** | ${inc.recalled ? 'Instant recall from knowledge base' : 'Full investigation'} · verified: ${inc.verified ? 'yes' : 'no'} |`);
-  lines.push(`| **Confidence** | ${Math.round(inc.confidence * 100)}%${inc.recalled ? '' : ` (pre-verify ${Math.round(inc.pre_verify_confidence * 100)}%)`} |`);
+  if (demoCheck(inc)) lines.push(`| **Dependency check** | ${demoCheck(inc)} |`);
+  else lines.push(`| **Confidence** | ${Math.round(inc.confidence * 100)}%${inc.recalled ? '' : ` (pre-verify ${Math.round(inc.pre_verify_confidence * 100)}%)`} |`);
   lines.push(`| **Investigation cost** | ${inc.usage.model_calls} model calls · ${inc.usage.input_tokens.toLocaleString()} in / ${inc.usage.output_tokens.toLocaleString()} out tokens |`);
   lines.push(`| **Duration** | ${(inc.duration_ms / 1000).toFixed(1)}s |`);
   lines.push('');
@@ -79,7 +81,8 @@ function buildPostmortemMarkdown(inc: IncidentRecord): string {
     lines.push('## Root cause');
     lines.push('');
     for (const rc of inc.root_causes) {
-      lines.push(`- **${rc.summary}** (confidence ${Math.round(rc.confidence * 100)}%)`);
+      if (demoCheck(inc)) lines.push(`- **${rc.summary}**`);
+      else lines.push(`- **${rc.summary}** (confidence ${Math.round(rc.confidence * 100)}%)`);
       if (rc.change_ref) lines.push(`  - Change: \`${rc.change_ref}\``);
       for (const ev of rc.evidence) {
         lines.push(`  - Evidence: ${ev}`);
@@ -164,7 +167,7 @@ export function postmortemPdfSpec(incident: IncidentRecord) {
     subtitle: `${incident.namespace}/${incident.workload} | Severity: ${incident.severity || 'unknown'} | ${(incident.mode || 'unknown mode').replace(/_/g, ' ')}`,
     meta: [
       `Incident ID: ${incident.id}`,
-        `Investigation: ${incident.status} | Verified: ${incident.verified ? 'yes' : 'no'} | Model confidence: ${Math.round(incident.confidence * 100)}%`,
+        demoCheck(incident) ?? `Investigation: ${incident.status} | Verified: ${incident.verified ? 'yes' : 'no'} | Model confidence: ${Math.round(incident.confidence * 100)}%`,
       `Started: ${incident.started_at || 'N/A'} | Completed: ${incident.completed_at || 'N/A'}`,
       `Tokens: ${(incident.usage?.input_tokens || 0) + (incident.usage?.output_tokens || 0)} | Cost: $${(incident.usage?.cost_usd || 0).toFixed(4)}`,
     ],
@@ -250,7 +253,7 @@ export function PostmortemPanel({ incident, defaultOpen = false }: Props) {
                 {incident.severity || 'incident'}
               </span>
               <span className="font-mono text-[11px] text-[#8a8f98]">
-                {incident.namespace}/{incident.workload}
+                {isCartDemo(incident) ? incident.workload : incident.namespace + '/' + incident.workload}
               </span>
               {incident.pull_request?.url && (
                 <a
@@ -291,12 +294,12 @@ export function PostmortemPanel({ incident, defaultOpen = false }: Props) {
               <div className="mt-0.5 text-[10px] text-[#8a8f98]">{incident.usage?.model_calls ?? 0} model calls</div>
             </div>
             <div className="rounded-[10px] border border-[#23252a] bg-[#0a0b0e] p-3.5">
-              <div className="text-[10px] font-medium uppercase tracking-[0.06em] text-[#62666d]">Confidence</div>
+              <div className="text-[10px] font-medium uppercase tracking-[0.06em] text-[#62666d]">{demoCheck(incident) ? 'Dependency check' : 'Confidence'}</div>
               <div className="mt-1 font-mono text-lg font-semibold text-[#f7f8f8]">
-                {Math.round(incident.confidence * 100)}%
+                {demoCheck(incident) ?? (Math.round(incident.confidence * 100) + '%')}
               </div>
               <div className="mt-0.5 text-[10px] text-[#8a8f98]">
-                {incident.verified ? 'Adversarially verified' : 'Pending verification'}
+                {demoCheck(incident) ? 'No adversarial review' : incident.verified ? 'Adversarially verified' : 'Pending verification'}
               </div>
             </div>
             <div className="rounded-[10px] border border-[#23252a] bg-[#0a0b0e] p-3.5">

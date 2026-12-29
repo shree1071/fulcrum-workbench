@@ -1,3 +1,4 @@
+import { isCartDemo } from '../storefrontDemo';
 import { ChevronRight, Search } from 'lucide-react';
 import type { IncidentRecord } from '../types';
 
@@ -55,7 +56,7 @@ export function IncidentInbox({ rows, query, search, open }: Props) {
                     {inc.severity}
                   </span>
                   <span className="break-all font-mono">
-                    {inc.namespace}/{inc.workload}
+                    {isCartDemo(inc) ? inc.workload : inc.namespace + '/' + inc.workload}
                   </span>
                   <time className="sm:ml-auto" dateTime={inc.started_at}>
                     {new Date(inc.started_at).toLocaleString(undefined, {
