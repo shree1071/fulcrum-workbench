@@ -45,3 +45,26 @@ for d in adservice cartservice currencyservice emailservice paymentservice recom
 done
 ```
 
+## 3. Install Chaos Mesh `2.7.0`
+
+Install Chaos Mesh into `kind-fulcrum-test` with containerd socket settings:
+
+```bash
+helm repo add chaos-mesh https://charts.chaos-mesh.org --force-update
+helm repo update chaos-mesh
+helm upgrade --install chaos-mesh chaos-mesh/chaos-mesh \
+  --kube-context kind-fulcrum-test -n chaos-mesh --create-namespace \
+  --version 2.7.0 \
+  --set chaosDaemon.runtime=containerd \
+  --set chaosDaemon.socketPath=/run/containerd/containerd.sock \
+  --set controllerManager.replicaCount=1 \
+  --wait --timeout 5m
+```
+
+Verify all 4 pods are `Running` and the 5 CRDs exist (`podchaos`, `networkchaos`, `stresschaos`, `httpchaos`, `dnschaos`):
+
+```bash
+kubectl --context kind-fulcrum-test -n chaos-mesh get pods
+kubectl --context kind-fulcrum-test get crd podchaos.chaos-mesh.org networkchaos.chaos-mesh.org stresschaos.chaos-mesh.org httpchaos.chaos-mesh.org dnschaos.chaos-mesh.org
+```
+
