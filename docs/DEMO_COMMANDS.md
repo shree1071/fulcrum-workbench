@@ -70,10 +70,11 @@ kubectl --context kind-fulcrum-test -n boutique rollout status deployment/paymen
 kubectl --context kind-fulcrum-test -n boutique get deployments
 ```
 
-**9. Port-forward Online Boutique on `127.0.0.1:8081` *(keep running in Terminal 1)***
+**9. Port-forward Online Boutique on `127.0.0.1:8081` & `127.0.0.1:8082` *(keep running in Terminal 1)***
 ```bash
-kubectl --context kind-fulcrum-test -n boutique port-forward --address 127.0.0.1 svc/frontend 8081:80
+kubectl --context kind-fulcrum-test -n boutique port-forward --address 127.0.0.1 svc/frontend 8081:80 8082:80
 ```
+> Both ports forward to `svc/frontend` so recovery checks match [JUDGE_LIVE_DEMO.md](JUDGE_LIVE_DEMO.md). Rebuilding `ui/dist/` copies `boutique-notice.json`, enabling the live `BoutiqueNotice` banner in **Incidents**.
 
 **10. Start Fulcrum Workbench on `127.0.0.1:8080` *(keep running in Terminal 2)***
 ```bash
