@@ -155,3 +155,11 @@ If HTTP checks are still running, say recovery is pending. Show the completed ch
 
 - Review PRs for `boutique-currency-demo` use `internal/uiapi/templates/currency_pr.md` and `internal/uiapi/templates/currency_fallback_test.go.tmpl`.
 - `internal/uiapi/grafana_webhook.go` routes matching currency alerts back to the active currency experiment target via `matchesCurrencyAlert()` while keeping demo incidents isolated from unrelated correlation scores.
+
+### UI helper tests
+
+From `ui/`, run the Node test runner on the incident map and storefront demo helpers:
+
+```bash
+node --test incidentMap.test.mjs storefrontDemo.test.mjs
+```
