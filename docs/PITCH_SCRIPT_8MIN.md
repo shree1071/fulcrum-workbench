@@ -55,3 +55,14 @@ Stage-ready script calibrated to **8 minutes total** across all **11 slides** of
 - **Slide 8 (`5:30 – 6:40`):** Call out **14/14** (`gemini-3-flash-preview`), **13/14** (`gemini-2.5-flash`) vs. **16.7%** baseline, **~80%** Instant Recall token savings, and **0** unsafe mutations.
 - **Slides 9–11 (`6:40 – 8:00`):** Cover the hackathon run of show, scalability/risk mitigations, and team responsibilities (Shreeharsha, Hunain Baig, Ubaid Siraj Mujawar).
 
+---
+
+## Quick Judge Q&A & Verified Sources
+
+- **“Are you curing alert fatigue at the source?”** — *Coalescing and correlation cut cascading fan-out during outages; fixing noisy alert thresholds and SLO burn-rate rules is upstream hygiene that complements Fulcrum.*
+- **“Why human-in-the-loop instead of full auto-remediation?”** — *In Grafana’s 2026 survey, 77% see value in autonomous AI, yet **15%** don’t trust it yet. Fulcrum keeps every write and PR merge behind single-use human approval + ThreatCheck + SHA-256 audit.*
+- **“Why might a live key use `gemini-3.5-flash-lite`?”** — *Our 14/14 benchmark ran on `gemini-3-flash-preview`; newer AI Studio keys can reject `gemini-2.5-flash` with `404`, and the model switches with one `-model` flag.*
+
+### Sources Cited on Slide 2
+- **Grafana Labs 4th Annual Observability Survey (2026, `n = 1,363`):** <https://grafana.com/observability-survey/2026/> — **30%** alert fatigue (#1 incident-response blocker), **38%** complexity/overhead (#1 concern), **15%** don’t trust autonomous AI yet.
+- **Grafana Labs Blog (Jen Villa, Oct 23, 2024):** [From multi-line queries to no-code investigations](https://grafana.com/blog/from-multi-line-queries-to-no-code-investigations-meeting-grafana-users-where-they-are/) — *“Getting developers to learn observability query languages is one of the biggest blockers to adopting observability. Developers want the benefits of observability but don’t want to learn an entire new language in order to realize them.”*
