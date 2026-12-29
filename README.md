@@ -20,11 +20,11 @@
 
 ## Live demo for judges
 
-**[Set up another Windows PC and copy the Codex prompt](docs/WINDOWS_DEMO.md)**
+**[Set up another Windows PC and copy the Codex prompt](docs/WINDOWS_DEMO.md)** · **[macOS setup (Apple Silicon & Chaos Mesh 2.7.0)](docs/MACOS_DEMO.md)**
 
-From the cloned repository, run `.\hack\windows-demo.ps1 setup` once. Run `.\hack\windows-demo.ps1 workbench` and `.\hack\windows-demo.ps1 forward` in separate terminals, then `.\hack\windows-demo.ps1 status` in a third.
+From the cloned repository on Windows, run `.\hack\windows-demo.ps1 setup` once. Run `.\hack\windows-demo.ps1 workbench` and `.\hack\windows-demo.ps1 forward` in separate terminals, then `.\hack\windows-demo.ps1 status` in a third. On macOS, use [`./hack/demo-real-attack.sh`](hack/demo-real-attack.sh) (`attack` / `recover`) after completing [MACOS_DEMO.md](docs/MACOS_DEMO.md).
 
-**[Presenter script and evidence checklist](docs/JUDGE_LIVE_DEMO.md)** · [One-minute version](docs/JUDGE_LIVE_DEMO.md#one-minute-version) · [Architecture and Q&A](docs/JUDGE_DEMO_GUIDE.md) · [Lab setup](#kubernetes-on-docker-desktop)
+**[Presenter script and evidence checklist](docs/JUDGE_LIVE_DEMO.md)** · [8-minute pitch script](docs/PITCH_SCRIPT_8MIN.md) · [One-minute version](docs/JUDGE_LIVE_DEMO.md#one-minute-version) · [Architecture and Q&A](docs/JUDGE_DEMO_GUIDE.md) · [Lab setup](#kubernetes-on-docker-desktop)
 
 > A shopper sees a 500 error even though the frontend is running. We’ll trace the request to the currency service, follow the monitoring alert into Fulcrum and reload the same page after recovery.
 
