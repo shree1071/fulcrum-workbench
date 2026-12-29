@@ -163,3 +163,12 @@ From `ui/`, run the Node test runner on the incident map and storefront demo hel
 ```bash
 node --test incidentMap.test.mjs storefrontDemo.test.mjs
 ```
+
+### Go demo and PR tests
+
+Run the targeted Go tests for the cart demo, currency demo, and GitHub PR helper:
+
+```bash
+go test ./internal/uiapi -run 'Test(Cart|Currency)'
+go test ./internal/forge/github -run TestCodeFixPR
+```
