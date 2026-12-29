@@ -1,0 +1,17 @@
+{
+  "apiVersion": "chaos-mesh.org/v1alpha1",
+  "kind": "PodChaos",
+  "metadata": {
+    "name": "fulcrum-cart-pod-failure",
+    "namespace": "boutique-cart-demo"
+  },
+  "spec": {
+    "action": "pod-failure",
+    "mode": "all",
+    "duration": "5m",
+    "selector": {
+      "namespaces": ["boutique-cart-demo"],
+      "labelSelectors": {"app": "cartservice"}
+    }
+  }
+}
