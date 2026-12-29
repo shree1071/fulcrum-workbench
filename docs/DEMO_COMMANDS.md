@@ -239,6 +239,10 @@ kind delete cluster --name fulcrum-test
 | Checkout Fault Endpoint | `POST http://127.0.0.1:4000/admin/fault` | Modes: `healthy`, `http_500`, `db_timeout`, `bad_config`, `crash` |
 | Optional Live Integrations | `GEMINI_API_KEY`, `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_CHANNEL`, `GITHUB_APP_ID`, `GITHUB_INSTALLATION_ID`, `GITHUB_PRIVATE_KEY_PATH`, `GITHUB_REPO` | Enable live Gemini AI, Slack Socket Mode, and GitHub App PR creation |
 | Optional Chaos Mesh CRDs | `deploy/online-boutique-chaos/chaos-mesh/experiments/` | Requires Helm + Chaos Mesh `2.7.0` on `kind-fulcrum-test` |
+| macOS Setup Guide | `docs/MACOS_DEMO.md` | Homebrew, Apple Silicon patch, Chaos Mesh `2.7.0`, troubleshooting |
+| Windows Setup Guide | `docs/WINDOWS_DEMO.md` | Portable PowerShell setup and presenter handoff |
+| Judge Live Demo | `docs/JUDGE_LIVE_DEMO.md` | Evidence checklist and one-minute script |
+| 8-Minute Pitch Script | `docs/PITCH_SCRIPT_8MIN.md` | All-11-slide timing, Slides 1–3 script, verified citations |
 
 ---
 
