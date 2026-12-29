@@ -25,3 +25,7 @@ When researching an incident against a reachable Prometheus server, `internal/ui
 - **Unavailable Replicas (`boutique`):** `kube_deployment_status_replicas_unavailable{namespace="boutique"} > 0`
 - **Memory Working Set by Service (MiB):** `sum by (pod) (container_memory_working_set_bytes{namespace="boutique",container!="",container!="POD"}) / 1048576`
 - **Network Receive by Pod (bytes/s):** `sum by (pod) (rate(container_network_receive_bytes_total{namespace="boutique"}[2m]))`
+
+## Explicit PR commands in demo incidents
+
+For `boutique-currency-demo` and `boutique-cart-demo` incidents, `isDemoCommand()` in `ui/src/storefrontDemo.ts` matches explicit PR commands (`send pr`, `open a pr`, `create pr`). The UI omits prior chat history only for those commands so follow-up questions about an incident keep their normal conversation context.
