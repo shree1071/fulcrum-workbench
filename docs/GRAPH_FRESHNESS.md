@@ -25,3 +25,7 @@ Start with [the service graph demo](SERVICE_GRAPH.md). Inspect checkout’s depe
 ## Interpreting point-in-time checks vs Prometheus scrapes
 
 During a Chaos Mesh `pod-failure` experiment, an immediate `deployments` check (`EV-002`) can still report `currencyservice ready 1/1` seconds after `AllInjected=True` (`EV-001`), before Kubernetes readiness probes fail. Subsequent Prometheus scrapes (`EV-004`, `kube_deployment_status_replicas_unavailable{namespace="boutique"} > 0`) record the unavailable replica window. When reviewing `EV-005` (memory working set), a sharp drop after a brief bump typically marks a container restart rather than memory exhaustion.
+
+## Storefront demo map scoping
+
+`storefrontMap()` in `ui/src/incidentMap.ts` only activates when both the scenario ID and namespace match the expected demo (`boutique-currency-demo` in `boutique` for `currencyservice`, or `boutique-cart-demo` in `boutique-cart-demo` for `cartservice`). This prevents observations from an unrelated namespace or a recovered storefront from overwriting the recorded incident card.
